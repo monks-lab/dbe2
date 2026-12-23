@@ -36,10 +36,13 @@ describe('Settings change the analysis', () => {
   });
 
   it('approximate FDs: reported by confidence, used for the schema only when accepted', async () => {
-    const base = await run(one, {}, full);
+    // The one wrong country is what makes the dependency approximate; by default it is repaired.
+    expect((await run(one, {}, full)).approx).toBe(0);
+    const asFound = { repairAnomalies: false };
+    const base = await run(one, asFound, full);
     expect(base.approx).toBeGreaterThan(0);
-    expect((await run(one, { acceptApproximateFDs: true, minFdConfidence: 0.99 }, full)).approx).toBe(0);
-    const accepted = await run(one, { acceptApproximateFDs: true }, full);
+    expect((await run(one, { ...asFound, acceptApproximateFDs: true, minFdConfidence: 0.99 }, full)).approx).toBe(0);
+    const accepted = await run(one, { ...asFound, acceptApproximateFDs: true }, full);
     expect(accepted.r.relations4NF.map((x: any) => x.name)).not.toEqual(base.r.relations4NF.map((x: any) => x.name));
   });
 

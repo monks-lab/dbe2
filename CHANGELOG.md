@@ -46,6 +46,11 @@ the ER diagram, because only dependencies that hold on every row shape the schem
   the Claude API only if you choose Claude.
 - Building from source needs Rust 1.94.1 or later.
 
+### Security
+
+- `serde_json` upgraded past RUSTSEC-2026-0649, RUSTSEC-2026-0650 (stack overflow on crafted input) and
+  RUSTSEC-2026-0659.
+
 ## [10.0.1] - 2026-12-05
 
 ### Fixed
