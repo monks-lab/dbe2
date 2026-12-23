@@ -27,7 +27,7 @@ Credit is given to reporters unless anonymity is requested.
 
 ## Scope notes
 
-DBE<sub>2</sub> processes files entirely locally. Areas of particular interest:
+DBE<sub>2</sub> analyses files locally; the optional AI review can send table samples to a model (see below). Areas of particular interest:
 
 - The Tauri IPC surface (`src-tauri/src/*.rs` commands) — input validation on file contents passed from the WebView
 - Workflow state import/export (`*.json` files loaded into the app)
@@ -35,5 +35,10 @@ DBE<sub>2</sub> processes files entirely locally. Areas of particular interest:
 
 ## Known design boundaries
 
-- The app makes no network requests; all analysis runs on the local machine.
+- All analysis runs on the local machine. The desktop app makes these requests: the update check, and the AI review
+  (`src-tauri/src/review.rs`). The review contacts the address in Settings, a loopback address by default, or the Claude
+  API if the user chooses it. It sends column names, example values and suspicious values, never whole files. The app
+  does not read, show or store API credentials; the Claude SDK takes them from the environment or the `ant` profile.
+- Cell values are untrusted input to the model. Its answers can only pick from the values and dependencies the engine
+  asked about (`review::accept`); it has no tools and cannot run anything.
 - CSV parsing is bound-checked, but extremely large/malformed files can exhaust memory; the app is designed for typical tabular datasets rather than adversarial inputs.

@@ -17,6 +17,7 @@ import { GeneratedFilesSection } from './output/GeneratedFilesSection';
 import { ReportView, NormalizationJourney } from './output/ReportView';
 import { ErdSection } from './output/ErdSection';
 import { InputChecksSection } from './output/InputChecksSection';
+import { DataCleaningSection } from './output/DataCleaningSection';
 import { useResultViews, type ResultViews } from '../hooks/useResultViews';
 import { StatCard } from './output/StatCard';
 import { SqlSchemaSection } from './output/SqlSchemaSection';
@@ -250,6 +251,11 @@ function OutputContent({
               <InputChecksSection
                 checks={safeResults.inputChecks}
                 onMerge={sourceTab ? () => navigate('/', { state: { rerun: { tabId, mergeOverlappingFiles: true } } }) : undefined}
+              />
+              <DataCleaningSection
+                key={safeResults.resultId}
+                cleaning={safeResults.dataCleaning}
+                onKeepOriginals={sourceTab ? keptOriginals => navigate('/', { state: { rerun: { tabId, keptOriginals } } }) : undefined}
               />
               <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
                 {(isMultiTable

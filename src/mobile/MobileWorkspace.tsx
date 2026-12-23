@@ -192,7 +192,7 @@ export function MobileWorkspace({
           )}
           {screen === 'pipeline' && <PipelineScreen pipeline={pipeline} nl={nl} />}
           {screen === 'results' && (
-            <ResultsScreen results={results} onGoData={() => setScreen('data')} onMerge={() => void run({ mergeOverlappingFiles: true })} />
+            <ResultsScreen results={results} onGoData={() => setScreen('data')} onMerge={() => void run({ mergeOverlappingFiles: true })} onKeepOriginals={keptOriginals => void run({ keptOriginals })} />
           )}
         </motion.div>
       </main>

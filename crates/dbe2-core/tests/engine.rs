@@ -1000,3 +1000,28 @@ fn sql_is_rendered_in_one_dialect_unless_all_are_asked_for() {
         .unwrap()
         .contains("CREATE TABLE"));
 }
+
+#[test]
+fn messy_orders_give_the_schema_of_the_clean_ones() {
+    let demo = |name: &str| {
+        let path = format!("{}/../../examples/demo/{name}", env!("CARGO_MANIFEST_DIR"));
+        file(name, &std::fs::read_to_string(path).unwrap())
+    };
+    let run = |f: InputFile, repair: bool| {
+        process(
+            vec![f],
+            ops(),
+            json!({ "namingMode": "rules", "repairAnomalies": repair, "normalizationTarget": "3NF" }),
+        )
+    };
+    let clean = run(demo("demo-orders.csv"), true);
+    let wanted = attr_sets(&clean["relations"]);
+    assert_eq!(wanted.len(), 5);
+    // Names are unique in this file, yet an order refers to its customer by id, so the diagram connects the two.
+    let order = ["customer_id", "order_date", "order_id"].map(String::from).to_vec();
+    assert!(wanted.contains(&order), "{wanted:?}");
+    assert_eq!(clean["losslessCheck"]["isLossless"], json!(true));
+    assert_eq!(attr_sets(&run(demo("messy-orders.csv"), true)["relations"]), wanted);
+    // Without repairs a few bad cells hide the products and cities.
+    assert_ne!(attr_sets(&run(demo("messy-orders.csv"), false)["relations"]), wanted);
+}

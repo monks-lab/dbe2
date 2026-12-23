@@ -174,7 +174,7 @@ describe('phone screens', () => {
 
   it('results: points to Data when there is nothing yet', () => {
     const onGo = vi.fn();
-    render(<ResultsScreen results={null} onGoData={onGo} onMerge={() => {}} />);
+    render(<ResultsScreen results={null} onGoData={onGo} onMerge={() => {}} onKeepOriginals={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'Data' }));
     expect(onGo).toHaveBeenCalled();
   });

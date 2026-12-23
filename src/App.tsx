@@ -288,15 +288,15 @@ function Workspace({ tabId, active, onStatus, onSuggestTitle }: WorkspaceProps) 
   // "Merge overlapping files and run again" on the results page comes back here with the request in the router
   // state. The request is cleared first, so going back and forth never repeats it.
   const location = useLocation();
-  const rerun = (location.state as { rerun?: { tabId: string; mergeOverlappingFiles?: boolean } } | null)?.rerun;
+  const rerun = (location.state as { rerun?: { tabId: string; mergeOverlappingFiles?: boolean; keptOriginals?: string[] } } | null)?.rerun;
   const handledRerun = useRef<object | null>(null);
   useEffect(() => {
     if (!rerun || rerun.tabId !== tabId || handledRerun.current === rerun) return;
     handledRerun.current = rerun;
     navigate('/', { replace: true, state: null });
     openOutputWhenDone.current = true;
-    logMessage('info', 'Merging overlapping files and running the pipeline again…', 'EXECUTION');
-    void runCurrent({ mergeOverlappingFiles: rerun.mergeOverlappingFiles }).then(result => {
+    logMessage('info', rerun.keptOriginals ? 'Restoring original values and running the pipeline again…' : 'Merging overlapping files and running the pipeline again…', 'EXECUTION');
+    void runCurrent({ mergeOverlappingFiles: rerun.mergeOverlappingFiles, keptOriginals: rerun.keptOriginals }).then(result => {
       if (!result) openOutputWhenDone.current = false;
     });
   }, [logMessage, navigate, rerun, runCurrent, tabId]);

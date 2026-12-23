@@ -246,6 +246,34 @@ export interface InputChecks {
   merged?: Array<{ into: string; from: string[]; rows: number; conflictsResolved: number }>;
 }
 
+export interface CleaningRepair {
+  id: string;
+  kind: string;
+  column: string;
+  from: string;
+  to: string;
+  cells: number;
+  /** Settled by the data (`rule`) or by the language model's answer (`model`). */
+  source: 'rule' | 'model';
+  reason: string;
+}
+
+/** What the cleaning step did to the data (see the engine's `cleaning` and `review` modules). */
+export interface DataCleaning {
+  tables: Array<{
+    table: string;
+    cellsChanged: number;
+    rowsRemoved: number;
+    repairs: CleaningRepair[];
+    issues: Array<{ kind: string; column: string; message: string; cells: number }>;
+    ignoredDependencies: Array<{ determinant: string[]; dependent: string; real: boolean; reason: string }>;
+  }>;
+  /** How the AI review went; null when it was off or had nothing to decide. */
+  review?: { provider: string; model: string | null; connected: boolean; tables: number; asked: number; error: string | null } | null;
+  /** Repairs the user undid for this run. */
+  keptOriginals?: string[] | null;
+}
+
 export interface ProcessingResults {
   success: boolean;
   error?: string;
@@ -273,6 +301,8 @@ export interface ProcessingResults {
   outputFiles?: OutputFile[];
   logs?: string[];
   inputChecks?: InputChecks;
+  dataCleaning?: DataCleaning;
+  resultId?: string;
   metrics?: {
     executionTimeMs: number;
     memoryUsedMB: number;

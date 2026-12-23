@@ -64,6 +64,27 @@ The on-device naming model runs in the webview, between the engine's two phases:
 
 In the desktop app, files opened via OS file associations, native drag-drop (`dragDropEnabled: true`), or the native file dialog (`pick_data_files`) are authorized by path and read directly in Rust (`engine_upload_path`) with zero IPC byte copy; browser/legacy files fall back to `engine_upload`. Progress streams back over a Tauri channel and `engine_cancel` sets a flag the engine checks between steps and inside FD mining. Desktop platform detection, clipboard writes, disk-backed settings (`settings.json`), and structured logs use official Tauri v2 plugins (`os`, `clipboard-manager`, `store`, `log`). In the browser the WebAssembly build runs in a Web Worker and cancelling terminates the worker.
 
+### Cleaning and the AI review
+
+`cleaning::clean` runs in the Data Cleaner step. It repairs what the data proves and records each repair with a stable
+id; `keptOriginals` lists the ids the user undid. The desktop UI calls `engine_review` before `engine_prepare`:
+
+1. `pipeline::review_requests` cleans each table and collects what is still open: look-alike values, near-certain rules
+   that a few rows break, and exact dependencies that may be coincidences. `review::request` turns that into one prompt
+   per table with an answer schema.
+2. `src-tauri/src/review.rs` asks the model (Ollama, an OpenAI-compatible server, or Claude through its Rust SDK).
+3. `review::accept` drops every answer that does not match a question. The rest goes to `engine_prepare` as
+   `reviewDecisions`: merges are applied while cleaning, and dependencies judged coincidental are left out of key
+   discovery and the schema (`review::drop_coincidences`), without making a split lossy.
+
+`plausibility::keep_meaningful` runs after key discovery. For tables with 100 rows or more it keeps only the dependencies
+a designer would act on: evidence is counted per entity, quantities identify nothing, and a column that merely names an
+identified entity gets no table of its own. A model's verdict settles the doubtful ones. `stacked::split` separates
+tables under each other before a file is read. All of this is off when *Repair typos, gaps and mixed formats* is off.
+`cargo run --release -p dbe2-core --example erd_eval` compares the result with hand-made designs (`examples/erd-eval`).
+
+The result's `dataCleaning` holds the repairs, open issues, ignored dependencies and how the review went.
+
 ### Naming modes
 
 `namingMode` decides how new relations are named. `model` (default) asks the on-device model between the two phases;
@@ -189,7 +210,7 @@ Canvas state transitions, canonical chain sorting, `petgraph`-backed topological
   in Markdown is not rendered, table/span text is escaped, every name in the Graphviz
   DOT is escaped (`erd_dot.rs`) and the SVG is sanitised with DOMPurify, and the webview
   has a strict Content-Security-Policy (`src-tauri/tauri.conf.json`).
-- No network requests are made. The natural-language box uses a model bundled with the app; there is no server and no download.
+- The webview makes no network requests, and the natural-language box uses a bundled model. The desktop backend makes two kinds: the update check, and the AI review (a loopback model server by default, Claude only if the user chooses it).
 
 ## Testing
 

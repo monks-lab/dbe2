@@ -33,6 +33,11 @@ async function mount(page, platform, responder) {
     configurable: true,
     value: platform,
   });
+  // jsdom's own user agent names the machine that runs the tests.
+  Object.defineProperty(dom.window.navigator, "userAgent", {
+    configurable: true,
+    value: `Mozilla/5.0 (${platform})`,
+  });
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: dom.window.navigator,

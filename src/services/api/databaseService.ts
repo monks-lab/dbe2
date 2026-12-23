@@ -56,6 +56,12 @@ export interface ProcessingOptions {
   userNames?: Record<string, string>;
   /** Merge files with the same columns and mostly the same rows into one table (default: analyse them separately). */
   mergeOverlappingFiles?: boolean;
+  /** Repair anomalies the data itself settles during Data Cleaner (default true). */
+  repairAnomalies?: boolean;
+  /** Ids of repairs the user undid: the original values stay. */
+  keptOriginals?: string[];
+  /** Which language model reviews what the rules cannot settle (desktop app only). */
+  aiReview?: 'local' | 'claude' | 'off';
   /** Skip leading title/banner rows before the real CSV header row (default true). */
   skipPreambleRows?: boolean;
   /** Maximum attributes per relation examined by the 4NF MVD miner (default 24). */

@@ -5,6 +5,7 @@ use crate::js;
 use crate::table::{Cell, Table};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 /// Remove empty rows and clean every value in place when the table has a uniform column layout
 /// (avoiding a full duplicate table allocation on multi-million-row inputs), falling back to [`clean`]
@@ -116,12 +117,46 @@ pub fn clean(data: &Table) -> Table {
     out
 }
 
+/// Lists that name the levels of one place, from small to large: `12 High St, Leeds, England, UK`.
+fn is_hierarchy(lists: &[Vec<String>]) -> bool {
+    let first: HashSet<&String> = lists.iter().map(|l| &l[0]).collect();
+    let last: HashSet<&String> = lists.iter().map(|l| &l[l.len() - 1]).collect();
+    lists.len() >= 20 && last.len() * 4 <= first.len() && last.intersection(&first).count() * 5 < last.len().max(5)
+}
+
+/// Lists whose items recur all over the column, like languages or genres.
+fn shares_vocabulary(lists: &[Vec<String>], singles: &HashMap<String, usize>) -> bool {
+    let mut seen: HashMap<&str, usize> = singles.iter().map(|(v, n)| (v.as_str(), *n)).collect();
+    for item in lists.iter().flatten() {
+        *seen.entry(item).or_default() += 1;
+    }
+    let (mut recurring, mut alone, mut all) = (0, 0, 0);
+    for item in lists.iter().flatten() {
+        all += 1;
+        recurring += usize::from(seen[item.as_str()] >= 5);
+        // `Austin, TX` recurs too, but no cell says just `TX`.
+        alone += usize::from(singles.contains_key(item));
+    }
+    lists.len() >= 20 && recurring * 5 >= all * 4 && alone * 5 >= all
+}
+
 /// Split `text` into list items if it looks like a list, else `None`.
 pub fn list_tokens(text: &str) -> Option<Vec<String>> {
     if re!(r"^\[.*\]$").is_match(text) {
         if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(text) {
             return Some(items.iter().map(crate::table::json_to_js_string).collect());
         }
+    }
+    // An array as databases print it: {"Ann Lee","Bo Chen"}.
+    if text.starts_with("{\"") && text.ends_with("\"}") {
+        let array = format!("[{}]", &text[1..text.len() - 1]);
+        if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(&array) {
+            return Some(items.iter().map(crate::table::json_to_js_string).collect());
+        }
+    }
+    // `379,998` is a number, and `14 user,33 critic` are two measurements.
+    if re!(r"^[^0-9]?[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?$|^[0-9]+ [a-z]+(, ?[0-9]+ [a-z]+)+$").is_match(text) {
+        return None;
     }
     for d in [";", "|", ",", " / "] {
         if !text.contains(d) {
@@ -132,7 +167,9 @@ pub fn list_tokens(text: &str) -> Option<Vec<String>> {
             .map(|t| js::trim(t).to_string())
             .filter(|t| !t.is_empty())
             .collect();
-        if tokens.len() >= 2 && tokens.iter().all(|t| re!(r"\s+").split(t).count() <= 3) {
+        // Commas without a space after them are not prose, so the items may be longer.
+        let words = if d == "," && !text.contains(", ") { 5 } else { 3 };
+        if tokens.len() >= 2 && tokens.iter().all(|t| re!(r"\s+").split(t).count() <= words) {
             return Some(tokens);
         }
     }
@@ -166,6 +203,9 @@ pub fn check_atomicity(data: &Table) -> AtomicityResult {
         let mut non_empty = 0usize;
         let mut token_words = 0usize;
         let mut token_count = 0usize;
+        let mut tight = 0usize;
+        let mut lists = Vec::new();
+        let mut singles: HashMap<String, usize> = HashMap::new();
         let col = data.col(&attr);
         for r in 0..data.len() {
             let v = data.get_idx(r, col);
@@ -182,10 +222,14 @@ pub fn check_atomicity(data: &Table) -> AtomicityResult {
                     row: r + 1,
                     value: js::substring16(&text, 100),
                 });
-                for t in tokens {
+                for t in &tokens {
                     token_count += 1;
-                    token_words += re!(r"\s+").split(&t).count();
+                    token_words += re!(r"\s+").split(t).count();
                 }
+                tight += usize::from(text.contains(',') && !text.contains(", ") || text.starts_with('{'));
+                lists.push(tokens);
+            } else {
+                *singles.entry(text).or_default() += 1;
             }
         }
         let share = if non_empty > 0 {
@@ -198,8 +242,10 @@ pub fn check_atomicity(data: &Table) -> AtomicityResult {
         } else {
             0.0
         };
-        let free_text = free_text_column(&attr) || avg_words > 2.0;
-        let atomic = !(share >= 0.3 && !free_text);
+        let prose = avg_words > 2.0 && tight * 20 < lists.len() * 19;
+        let free_text = free_text_column(&attr) || prose || is_hierarchy(&lists);
+        let enough = share >= 0.3 || (share >= 0.05 && shares_vocabulary(&lists, &singles));
+        let atomic = !enough || free_text;
         res.atomicity.insert(attr.clone(), atomic);
         if !atomic {
             list_like.truncate(5);
@@ -238,4 +284,39 @@ pub fn progressive_sample(data: &Table, target: usize) -> Table {
         i += step;
     }
     data.select_rows(&idx)
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    fn atomic(name: &str, cells: impl Iterator<Item = String>) -> bool {
+        let mut t = Table::with_columns(&[name]);
+        cells.for_each(|c| t.push_row(vec![Cell::str(c)]));
+        check_atomicity(&t).atomicity[name]
+    }
+
+    #[test]
+    fn lists_are_told_from_numbers_and_addresses() {
+        assert!(atomic("votes", (0..60).map(|i| format!("{},{:03}", 1 + i, i * 7))));
+        assert!(atomic("reviews", (0..60).map(|i| format!("{i} user,{} critic", i + 1))));
+        assert!(atomic(
+            "filming_places",
+            (0..60).map(|i| format!("{i} High St, Leeds, {}", ["UK", "USA"][i % 2]))
+        ));
+        assert!(!atomic(
+            "cast",
+            (0..60).map(|i| format!("Ann B. Lee{i},Bo Chen,Cy{i} de la Cruz"))
+        ));
+        assert!(!atomic(
+            "authors",
+            (0..60).map(|i| format!("{{\"A. Lee{i}\",\"B. Chen{i}\"}}"))
+        ));
+        // One film in six has several languages, all of which other films have alone.
+        let language = |i: usize| match i % 6 {
+            0 => "English,French".to_string(),
+            n => ["English", "French", "Hindi"][n % 3].to_string(),
+        };
+        assert!(!atomic("language", (0..180).map(language)));
+    }
 }
