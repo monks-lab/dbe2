@@ -8,6 +8,7 @@
 //!   `engine_upload`   one file's bytes (binary IPC body, or base64 text on Android; name in the `x-file-name`
 //!                     header, run in `x-run-id`);
 //!   `engine_prepare`  parse and analyse the uploads on a background thread, streaming progress;
+//!   `engine_review`   before that, when AI review is on: ask a language model what the cleaning rules cannot settle;
 //!   `engine_finish`   apply relation names from the on-device model and build every output;
 //!   `engine_cancel`   stop a running `engine_prepare`.
 //! `nl_resolve` turns a workflow-builder sentence into a plan in the backend (native MiniLM, desktop and Android);
@@ -26,6 +27,8 @@ mod files;
 mod naming_llm;
 mod nl;
 mod resources;
+#[cfg(desktop)]
+mod review;
 mod shell;
 
 use base64::Engine as _;
@@ -202,6 +205,73 @@ async fn engine_upload_path(
         .map_err(|e| e.to_string())?
         .insert(id, (run_id, InputFile { name: file_name, bytes }));
     Ok(id)
+}
+
+/// Asks the language model chosen in Settings about a run's uploads (which stay uploaded for `engine_prepare`).
+/// Returns `{decisions, status}`, or null when the rules leave nothing to ask.
+#[cfg(desktop)]
+#[tauri::command]
+async fn engine_review(
+    run_id: String,
+    uploads: Vec<u64>,
+    operations: Vec<String>,
+    options: Value,
+    on_progress: Channel<Progress>,
+    engine: State<'_, Engine>,
+) -> Result<Value, String> {
+    let files: Vec<InputFile> = {
+        let store = engine.uploads.lock().map_err(|e| e.to_string())?;
+        uploads
+            .iter()
+            .filter_map(|id| store.get(id))
+            .map(|(_, f)| InputFile {
+                name: f.name.clone(),
+                bytes: f.bytes.clone(),
+            })
+            .collect()
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    engine
+        .cancels
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(run_id.clone(), flag.clone());
+    let report = |message: String| {
+        let _ = on_progress.send(Progress {
+            phase: "PREP".into(),
+            operation: "data-cleaner".into(),
+            progress: 1.0,
+            message,
+            ..Default::default()
+        });
+    };
+    report("Looking for anomalies…".into());
+    let (opts, stop) = (options.clone(), flag.clone());
+    let questions = tauri::async_runtime::spawn_blocking(move || {
+        dbe2_core::pipeline::review_requests(files, &operations, &opts, &|| stop.load(Ordering::Relaxed))
+    })
+    .await
+    .map_err(|e| e.to_string());
+    let result = match questions {
+        Ok(q) if q.is_empty() => Ok(Value::Null),
+        Ok(q) => {
+            let total = q.len();
+            Ok(review::run(&q, &options, &flag, &|i, table| {
+                report(format!("AI review of {table} ({}/{total})…", i + 1));
+            })
+            .await)
+        }
+        Err(e) => Err(e),
+    };
+    engine.cancels.lock().map_err(|e| e.to_string())?.remove(&run_id);
+    result
+}
+
+/// Phones clean with the rules only.
+#[cfg(mobile)]
+#[tauri::command]
+async fn engine_review() -> Result<Value, String> {
+    Ok(Value::Null)
 }
 
 #[tauri::command]
@@ -396,6 +466,7 @@ pub fn run() {
             engine_upload_path,
             engine_check_workbook,
             engine_prepare,
+            engine_review,
             engine_name_relations,
             nl_resolve,
             nl_warm,

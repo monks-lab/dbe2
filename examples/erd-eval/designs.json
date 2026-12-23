@@ -1,0 +1,444 @@
+{
+ "hospital": {
+  "about": "Quality measures reported by hospitals; 2.5% of the cells have typos.",
+  "entities": {
+   "Hospital": {
+    "key": [
+     "provider_number"
+    ],
+    "attributes": [
+     "provider_number",
+     "name",
+     "address_1",
+     "address_2",
+     "address_3",
+     "zip",
+     "phone",
+     "type",
+     "owner",
+     "emergency_service"
+    ]
+   },
+   "Zip": {
+    "key": [
+     "zip"
+    ],
+    "attributes": [
+     "zip",
+     "city",
+     "county",
+     "state"
+    ]
+   },
+   "Measure": {
+    "key": [
+     "measure_code"
+    ],
+    "attributes": [
+     "measure_code",
+     "measure_name",
+     "condition"
+    ]
+   },
+   "State Average": {
+    "key": [
+     "state",
+     "measure_code"
+    ],
+    "attributes": [
+     "state",
+     "measure_code",
+     "state_average"
+    ]
+   },
+   "Result": {
+    "key": [
+     "index"
+    ],
+    "attributes": [
+     "index",
+     "provider_number",
+     "measure_code",
+     "score",
+     "sample"
+    ]
+   }
+  },
+  "links": [
+   [
+    "Result",
+    "Hospital"
+   ],
+   [
+    "Result",
+    "Measure"
+   ],
+   [
+    "Hospital",
+    "Zip"
+   ],
+   [
+    "State Average",
+    "Measure"
+   ]
+  ]
+ },
+ "beers": {
+  "about": "Craft beers and their breweries; units inside numbers, N/A, states written into the city.",
+  "entities": {
+   "Beer": {
+    "key": [
+     "id"
+    ],
+    "attributes": [
+     "index",
+     "id",
+     "beer_name",
+     "style",
+     "ounces",
+     "abv",
+     "ibu",
+     "brewery_id"
+    ]
+   },
+   "Brewery": {
+    "key": [
+     "brewery_id"
+    ],
+    "attributes": [
+     "brewery_id",
+     "brewery_name",
+     "city",
+     "state"
+    ]
+   }
+  },
+  "links": [
+   [
+    "Beer",
+    "Brewery"
+   ]
+  ]
+ },
+ "flights": {
+  "about": "Flight times collected from 38 websites that contradict each other; 30% of the cells are wrong or missing.",
+  "entities": {
+   "Flight": {
+    "key": [
+     "flight"
+    ],
+    "attributes": [
+     "flight",
+     "sched_dep_time",
+     "act_dep_time",
+     "sched_arr_time",
+     "act_arr_time"
+    ]
+   },
+   "Report": {
+    "key": [
+     "tuple_id"
+    ],
+    "attributes": [
+     "tuple_id",
+     "src",
+     "flight"
+    ]
+   }
+  },
+  "links": [
+   [
+    "Report",
+    "Flight"
+   ]
+  ]
+ },
+ "superstore": {
+  "about": "A retail export with three sheets under each other: order lines, regional managers and returns. 32 product ids name two products and one postcode has two cities.",
+  "entities": {
+   "Order Line": {
+    "key": [
+     "row_id"
+    ],
+    "attributes": [
+     "row_id",
+     "order_id",
+     "product_id",
+     "sales",
+     "quantity",
+     "discount",
+     "profit"
+    ]
+   },
+   "Order": {
+    "key": [
+     "order_id"
+    ],
+    "attributes": [
+     "order_id",
+     "order_date",
+     "ship_date",
+     "ship_mode",
+     "customer_id",
+     "postal_code"
+    ]
+   },
+   "Customer": {
+    "key": [
+     "customer_id"
+    ],
+    "attributes": [
+     "customer_id",
+     "customer_name",
+     "segment"
+    ]
+   },
+   "Product": {
+    "key": [
+     "product_id"
+    ],
+    "attributes": [
+     "product_id",
+     "sub_category",
+     "product_name"
+    ]
+   },
+   "Sub-Category": {
+    "key": [
+     "sub_category"
+    ],
+    "attributes": [
+     "sub_category",
+     "category"
+    ]
+   },
+   "Postal Code": {
+    "key": [
+     "postal_code"
+    ],
+    "attributes": [
+     "postal_code",
+     "city",
+     "state"
+    ]
+   },
+   "State": {
+    "key": [
+     "state"
+    ],
+    "attributes": [
+     "state",
+     "region",
+     "country"
+    ]
+   },
+   "Manager": {
+    "key": [
+     "person"
+    ],
+    "attributes": [
+     "person",
+     "region"
+    ]
+   },
+   "Return": {
+    "key": [
+     "order_id"
+    ],
+    "attributes": [
+     "returned",
+     "order_id"
+    ]
+   }
+  },
+  "links": [
+   [
+    "Order Line",
+    "Order"
+   ],
+   [
+    "Order Line",
+    "Product"
+   ],
+   [
+    "Order",
+    "Customer"
+   ],
+   [
+    "Order",
+    "Postal Code"
+   ],
+   [
+    "Product",
+    "Sub-Category"
+   ],
+   [
+    "Postal Code",
+    "State"
+   ],
+   [
+    "Return",
+    "Order"
+   ]
+  ]
+ },
+ "rayyan": {
+  "about": "Bibliographic records typed by hand; 9% of the cells are wrong.",
+  "entities": {
+   "Article": {
+    "key": [
+     "id"
+    ],
+    "attributes": [
+     "id",
+     "article_title",
+     "article_language",
+     "journal_title",
+     "article_jvolumn",
+     "article_jissue",
+     "article_jcreated_at",
+     "article_pagination"
+    ]
+   },
+   "Journal": {
+    "key": [
+     "journal_title"
+    ],
+    "attributes": [
+     "journal_title",
+     "jounral_abbreviation",
+     "journal_issn"
+    ]
+   },
+   "Article Author": {
+    "key": [
+     "id",
+     "author_list"
+    ],
+    "attributes": [
+     "id",
+     "author_list"
+    ]
+   }
+  },
+  "links": [
+   [
+    "Article",
+    "Journal"
+   ],
+   [
+    "Article Author",
+    "Article"
+   ]
+  ]
+ },
+ "movies_1": {
+  "about": "Films with lists inside cells (genres, languages, actors).",
+  "entities": {
+   "Movie": {
+    "key": [
+     "id"
+    ],
+    "attributes": [
+     "id",
+     "name",
+     "year",
+     "release_date",
+     "director",
+     "duration",
+     "rating_value",
+     "rating_count",
+     "review_count",
+     "filming_locations",
+     "description"
+    ]
+   },
+   "Movie Creator": {
+    "key": [
+     "id",
+     "creator"
+    ],
+    "attributes": [
+     "id",
+     "creator"
+    ]
+   },
+   "Movie Actor": {
+    "key": [
+     "id",
+     "actors"
+    ],
+    "attributes": [
+     "id",
+     "actors"
+    ]
+   },
+   "Movie Cast": {
+    "key": [
+     "id",
+     "full_cast"
+    ],
+    "attributes": [
+     "id",
+     "full_cast"
+    ]
+   },
+   "Movie Language": {
+    "key": [
+     "id",
+     "language"
+    ],
+    "attributes": [
+     "id",
+     "language"
+    ]
+   },
+   "Movie Country": {
+    "key": [
+     "id",
+     "country"
+    ],
+    "attributes": [
+     "id",
+     "country"
+    ]
+   },
+   "Movie Genre": {
+    "key": [
+     "id",
+     "genre"
+    ],
+    "attributes": [
+     "id",
+     "genre"
+    ]
+   }
+  },
+  "links": [
+   [
+    "Movie Creator",
+    "Movie"
+   ],
+   [
+    "Movie Actor",
+    "Movie"
+   ],
+   [
+    "Movie Cast",
+    "Movie"
+   ],
+   [
+    "Movie Language",
+    "Movie"
+   ],
+   [
+    "Movie Country",
+    "Movie"
+   ],
+   [
+    "Movie Genre",
+    "Movie"
+   ]
+  ]
+ }
+}

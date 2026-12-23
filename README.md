@@ -13,7 +13,7 @@
 [![Built with Tauri](https://img.shields.io/badge/Built%20with-Tauri-FFC131?logo=tauri&logoColor=black)](https://tauri.app)
 [![Engine: Rust](https://img.shields.io/badge/Engine-Rust-b7410e?logo=rust&logoColor=white)](crates/dbe2-core)
 
-*One app from raw tables to 1NF, 2NF, 3NF, BCNF or 4NF, an ER diagram and SQL. Private by design: your data never leaves your machine.*
+*One app from raw tables to 1NF, 2NF, 3NF, BCNF or 4NF, an ER diagram and SQL. Handles messy data, and works on your machine by default.*
 
 </div>
 
@@ -40,8 +40,9 @@ Drop in one or many files: CSV, Excel workbooks and templates (`.xlsx`, `.xlsm`,
 
 | | |
 |---|---|
-| **Private by design** | Everything runs locally and the app makes no network requests. The two small models it uses ship inside the installer. |
-| **Verified results** | Only dependencies that hold on every row shape the schema, and every decomposition is checked on your data before the report shows it. |
+| **Built for messy data** | Typos, spelling variants, mixed number and date formats, placeholders, gaps and repeated rows are repaired before the schema is designed, so one bad cell no longer hides a rule. Rules settle what the data proves; a language model can settle the rest; you can undo any repair. See [Messy data](#messy-data). |
+| **Private by default** | The analysis runs on your machine and the two small bundled models ship inside the installer. The AI review looks for a model server on your own machine. Only if you choose Claude in Settings are samples of your tables sent to the Claude API. |
+| **Verified results** | Only dependencies that hold on every row of the cleaned data, with enough evidence that they are no coincidence, shape the schema, and every decomposition is checked on your data before the report shows it. |
 | **Scales to wide, multi-file data** | Files are analysed in parallel within a memory budget. Nine related tables with 431,991 rows and 891 columns (335 MB) take about a minute on a four-core laptop; a table of 999,999 rows or 999 columns takes under half a minute. See [Scalability](#scalability). |
 | **Visible, editable pipelines** | Type a goal in plain words or click operations on a React Flow canvas; preview the plan, change it and undo it. |
 | **AI naming on or off** | New tables are named by a small on-device model, or, with the switch off, from their key columns, instantly. |
@@ -69,7 +70,7 @@ Use the [**download page**](https://monks-lab.github.io/dbe2/), which picks the 
 
 ### Build from source
 
-Prerequisites: **[Bun](https://bun.sh)**, **Rust ≥ 1.80** with the WebAssembly target, **wasm-bindgen-cli** (same version as the `wasm-bindgen` crate), and the [Tauri v2 system dependencies](https://tauri.app/start/prerequisites/).
+Prerequisites: **[Bun](https://bun.sh)**, **Rust ≥ 1.94.1** with the WebAssembly target, **wasm-bindgen-cli** (same version as the `wasm-bindgen` crate), and the [Tauri v2 system dependencies](https://tauri.app/start/prerequisites/).
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -145,6 +146,33 @@ Before any analysis, DBE<sub>2</sub> checks what each file really contains, what
 - **Overlapping files.** Files with the same columns and mostly the same rows are reported, with the number of shared rows and of records that conflict. **Merge overlapping files and run again** on the Output page combines them into one table. Repeated rows are kept once, and for conflicting records the first file's version is kept.
 
 The Output page lists everything the checks found under *Input checks*.
+
+## Messy data
+
+Normalization follows rules such as "a customer has one city". In real files a single typo breaks such a rule on one
+row, and the entity behind it disappears from the ER diagram. Cleaning therefore works in three layers:
+
+1. **Rules** repair what the data itself proves: stray spaces, placeholders such as `N/A`, mixed number and date
+   formats, spelling variants, typos (also inside ids), gaps and conflicting values that contradict a rule nearly every
+   other row follows, and repeated rows. Several tables under each other in one file are read one by one.
+2. **A language model** (desktop app) answers closed questions the rules cannot settle: do these two values mean the
+   same thing (`NYC`, `New York`), and is this dependency a real rule or a coincidence of a small sample? The engine
+   only accepts answers about values and dependencies it asked about, and coincidences are kept out of the ER diagram.
+3. **You** see every repair in *Data cleaning* on the result page, with its reason. Tick the wrong ones to restore the
+   original values and run again. Suspicious values nobody could settle (outliers, wrong types) are listed, not changed.
+
+On six public messy datasets, the result is compared with an ER diagram drawn by hand: with the AI review three match exactly, and the
+differences in the others are explained in [examples/erd-eval](examples/erd-eval/README.md).
+
+Choose the model under *Settings → Data Ingestion & Cleaning*:
+
+| AI review | Needs | What leaves the app |
+|---|---|---|
+| **Local model** (default) | [Ollama](https://ollama.com), LM Studio or another server with the OpenAI chat API. Without one, the rules clean alone. | Nothing leaves your machine, unless you enter another machine's address. |
+| **Claude** | `ant auth login   # or set ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart | Column names, example values and suspicious values of each table go to the Claude API, billed to your account. The default model, Claude Opus 5.6, needs 30-day data retention. If it declines a request, the API retries with another Claude model. |
+| **Off** | | Nothing |
+
+A review that fails never stops a run. The Android app, the browser build and the command line clean with the rules only.
 
 ## Workspaces
 

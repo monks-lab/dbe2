@@ -5,6 +5,47 @@ All notable changes to DB2E are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [11.0.0] - 2026-12-24
+
+DBE2 now handles messy data. Before this release one typo, gap or date in another format could hide a rule and break
+the ER diagram, because only dependencies that hold on every row shape the schema.
+
+### Added
+
+- **Cleaning by rules** (on by default): repairs stray spaces, placeholders, mixed number and date formats, spelling
+  variants, repeated rows, and typos, gaps and conflicting values that contradict a rule nearly every other row follows.
+- **Damaged identifiers and contradicting sources**: an id such as `1xx19` is restored when the rest of the row shows
+  which one it was. When several sources report the same thing and mostly agree, the majority decides. A value that
+  whole groups of rows share, and an identifier used for two different things, are left alone.
+- **More layouts**: clock times in mixed formats, a state written into the city column, percent signs in part of a
+  column, and several tables under each other in one file (each is read on its own; repeated header lines are skipped).
+- **AI review** (desktop app): a language model answers what the rules cannot settle, namely whether two values mean the
+  same thing and whether a dependency is a real rule or a coincidence. The engine checks every answer. Runs on a local
+  model (Ollama, LM Studio or another OpenAI-compatible server) by default, or on Claude if you choose it. Without a
+  model, or if the review fails, the rules clean alone.
+- **Data cleaning** on the result page: every repair with its reason, suspicious values that were not changed, and
+  dependencies left out as coincidences. Tick repairs to restore the original values and run again.
+- Settings for repairs, the AI review, the model server and the model.
+- Example `examples/demo/messy-orders.csv`, and `examples/erd-eval`, which compares the engine's ER diagrams of six
+  public messy datasets with diagrams drawn by hand.
+
+### Changed
+
+- **Fewer, meaningful tables**: with 100 rows or more, a dependency shapes the schema only if there is enough evidence
+  for it, counted per entity and not per row. Quantities and dates no longer become keys of tables. The hospital
+  example gives the 5 tables a designer would draw instead of 26. Dependencies left out this way still hold through
+  the table's key, so splits stay lossless.
+- **Lists in cells**: `379,998` and addresses are no longer taken for lists. Lists of names, and columns where only some
+  cells hold several values, are now moved to their own table.
+- **ER diagram**: a table refers to another by its identifier. When customer names happened to be unique in the data, an
+  order could keep `customer_name` instead of `customer_id` and stood unconnected in the diagram.
+- **Breaking**: results for messy files differ from 10.x, since data is repaired before analysis, and for
+  larger clean files, since coincidences no longer make tables. Turn off *Repair
+  typos, gaps and mixed formats* in Settings for the previous behaviour.
+- **Privacy**: the desktop app looks for a model server on your own machine. Column names and sample values are sent to
+  the Claude API only if you choose Claude.
+- Building from source needs Rust 1.94.1 or later.
+
 ## [10.0.1] - 2026-12-05
 
 ### Fixed

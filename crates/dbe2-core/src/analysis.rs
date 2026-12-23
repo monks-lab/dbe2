@@ -74,6 +74,14 @@ pub struct Options {
     pub merge_overlapping_files: Option<bool>,
     /// Files the interface could not convert (reported with the result, after the engine's own checks).
     pub skipped_inputs: Option<Vec<crate::input_check::Skipped>>,
+    /// Repair anomalies the data itself settles during *Data Cleaner* (default true; see `cleaning`).
+    pub repair_anomalies: Option<bool>,
+    /// Ids of repairs the user turned down: the original values stay.
+    pub kept_originals: Option<std::collections::HashSet<String>>,
+    /// The language model's validated answers, by table (see `review`).
+    pub review_decisions: Option<std::collections::HashMap<String, crate::cleaning::Decisions>>,
+    /// How the review went (`provider`, `model`, `error`), shown with the result.
+    pub review_status: Option<Value>,
     /// Minutes east of UTC, for log time stamps.
     pub tz_offset_minutes: Option<f64>,
 }
@@ -150,6 +158,7 @@ pub struct TableAnalysis {
     pub lossless_check: Value,
     pub dependency_preservation: Value,
     pub notes: Vec<String>,
+    pub cleaning: crate::cleaning::CleaningReport,
     /// Large input: some relation sets hold no rows (see `Relation::released_rows`) and the result
     /// reports row counts instead of rows.
     pub compact: bool,
@@ -280,6 +289,12 @@ pub fn analyze_rows(
         ..Default::default()
     };
     let mut data = rows;
+    let no_decisions = crate::cleaning::Decisions::default();
+    let decisions = options
+        .review_decisions
+        .as_ref()
+        .and_then(|d| d.get(table_name))
+        .unwrap_or(&no_decisions);
 
     if has(ops, "Data Cleaner") {
         ctx.check()?;
@@ -287,6 +302,26 @@ pub fn analyze_rows(
         data_processor::clean_in_place(&mut data);
         a.log
             .push(("SUCCESS", format!("Data cleaned: {} rows remaining", data.len())));
+        if options.repair_anomalies.unwrap_or(true) {
+            ctx.check()?;
+            let keep = options.kept_originals.clone().unwrap_or_default();
+            a.cleaning = crate::cleaning::clean(&mut data, table_name, decisions, &keep).0;
+            let c = &a.cleaning;
+            if c.cells_changed + c.rows_removed > 0 {
+                a.notes.push(format!(
+                    "{table_name}: {} cell(s) repaired and {} repeated row(s) removed before the analysis.",
+                    js::locale_usize(c.cells_changed),
+                    js::locale_usize(c.rows_removed)
+                ));
+            }
+            if !c.issues.is_empty() {
+                a.notes.push(format!(
+                    "{table_name}: {} possible anomal{} left as found.",
+                    c.issues.len(),
+                    plural(c.issues.len(), "y was", "ies were")
+                ));
+            }
+        }
     }
     let mut attributes = data.keys();
 
@@ -489,6 +524,28 @@ pub fn analyze_rows(
         }
         kr.primary_key = Some(choice.primary_key.clone());
         kr.key_choice = Some(choice.clone());
+        // The rules see every dependency, also the ones the model rejected. The keys found above stay reported.
+        let mut ignored = if options.repair_anomalies.unwrap_or(true) {
+            crate::plausibility::keep_meaningful(data, &mut a.used_fds, &choice.primary_key, decisions)
+        } else {
+            Vec::new()
+        };
+        let dropped = crate::review::drop_coincidences(&mut a.used_fds, decisions, &choice.primary_key, data.len());
+        ignored.retain(|v| !dropped.contains(v));
+        a.cleaning.ignored_dependencies = ignored;
+        if !dropped.is_empty() {
+            if !choice.surrogate_added {
+                let again = nf::find_keys(attributes, &a.used_fds);
+                kr.candidate_keys = again.candidate_keys;
+                kr.superkeys = again.superkeys;
+            }
+            a.notes.push(format!(
+                "{table_name}: {} dependenc{} on every row but judged coincidental, so not used for the schema.",
+                dropped.len(),
+                plural(dropped.len(), "y holds", "ies hold")
+            ));
+            a.cleaning.ignored_dependencies.splice(0..0, dropped);
+        }
         a.key_result = kr;
         a.key_choice = Some(choice);
     };

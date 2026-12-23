@@ -542,6 +542,15 @@ fn admit_inputs(files: Vec<InputFile>, options: &Options) -> Admitted {
                     .collect());
             }
             input_check::check_text_table(&label, &f.bytes)?;
+            if options.repair_anomalies.unwrap_or(true) {
+                if let Some((tables, note)) = crate::stacked::split(&f.name, &f.bytes) {
+                    notes.push(note);
+                    return Ok(tables
+                        .into_iter()
+                        .map(|(name, bytes)| InputFile { name, bytes })
+                        .collect());
+                }
+            }
             Ok(vec![f])
         })();
         match admitted {
@@ -636,21 +645,18 @@ fn nothing_left(checks: &InputChecks) -> String {
     }
 }
 
-/// Add the input-check report to a result (JSON object text).
-fn with_input_checks(result: String, checks: &InputChecks) -> String {
-    if checks.is_empty() {
-        return result;
-    }
+/// Add a field to a result (JSON object text).
+fn with_field(result: String, name: &str, value: &impl Serialize) -> String {
     let Some(end) = result.rfind('}') else {
         return result;
     };
-    let report = serde_json::to_string(checks).unwrap_or_else(|_| "null".into());
+    let report = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
     let sep = if result[..end].trim_end().ends_with('{') {
         ""
     } else {
         ","
     };
-    format!("{}{sep}\"inputChecks\":{report}}}", &result[..end])
+    format!("{}{sep}\"{name}\":{report}}}", &result[..end])
 }
 
 pub fn prepare(
@@ -758,6 +764,74 @@ pub fn prepare(
     prepared
 }
 
+fn single_table_name(file: &str) -> String {
+    let name = re!(r"[^a-zA-Z0-9_]")
+        .replace_all(&strip_extension(file), "_")
+        .to_lowercase();
+    if name.is_empty() {
+        "table".into()
+    } else {
+        name
+    }
+}
+
+/// Tables above this many cells are cleaned by the rules only: mining them twice would double the run.
+const REVIEW_CELLS: usize = COMPACT_RESULT_CELLS;
+
+/// What to ask a language model before [`prepare`]: one question per table that has something open. Pass the
+/// accepted answers back as the `reviewDecisions` option, by table name.
+pub fn review_requests(
+    files: Vec<InputFile>,
+    ops: &[String],
+    raw_options: &Value,
+    cancelled: &dyn Fn() -> bool,
+) -> Vec<crate::review::Request> {
+    let options: Options = serde_json::from_value(raw_options.clone()).unwrap_or_default();
+    if !options.repair_anomalies.unwrap_or(true) || !ops.iter().any(|o| canonical(o) == "Data Cleaner") {
+        return vec![];
+    }
+    let files = admit_inputs(files, &options).files;
+    let single = files.len() == 1;
+    let mut names = IdentifierRegistry::new();
+    let keep = options.kept_originals.clone().unwrap_or_default();
+    let mut out = Vec::new();
+    for f in &files {
+        let name = if single {
+            single_table_name(&f.name)
+        } else {
+            names.fresh(&strip_extension(&f.name).to_lowercase())
+        };
+        if cancelled() {
+            return vec![];
+        }
+        let Ok(Loaded { mut rows, .. }) = load_csv(f, &options, &mut Logger::new()) else {
+            continue;
+        };
+        if rows.is_empty() || rows.len() * rows.columns_raw().len() > REVIEW_CELLS {
+            continue;
+        }
+        crate::data_processor::clean_in_place(&mut rows);
+        let (_, open) = crate::cleaning::clean(&mut rows, &name, &Default::default(), &keep);
+        let mined = crate::normalization::mine_fds_detailed(
+            &rows,
+            2,
+            crate::fd_miner::MineOptions {
+                aborted: Some(cancelled),
+                time_budget_ms: Some(10_000.0),
+                sample_size: Some(10_000),
+                near_key_ratio: Some(0.9),
+                complete_determinants_only: true,
+                min_rows_for_non_key_determinants: Some(10),
+                ..Default::default()
+            },
+        );
+        let fds: Vec<crate::types::Fd> = mined.fds.iter().map(|f| f.to_fd()).collect();
+        let exact = crate::normalization::exact_fds(&fds);
+        out.extend(crate::review::request(&name, &rows, &open, &exact));
+    }
+    out
+}
+
 fn prepare_single(
     file: &InputFile,
     p: &Prepared,
@@ -845,10 +919,7 @@ fn prepare_single(
     if score < 70 {
         run.log.warn(format!("Data quality issues detected (score: {score})"));
     }
-    let tn = re!(r"[^a-zA-Z0-9_]")
-        .replace_all(&strip_extension(&file.name), "_")
-        .to_lowercase();
-    let table_name = if tn.is_empty() { "table".to_string() } else { tn };
+    let table_name = single_table_name(&file.name);
     let ctx = Ctx {
         progress,
         cancelled,
@@ -1253,7 +1324,13 @@ pub fn finish(
     if by_rule {
         accept_rule_names(&mut chosen, &to_ask);
     }
-    let result = match mode {
+    let cleaning: Vec<crate::cleaning::CleaningReport> = match &mode {
+        Mode::Failed(_) => vec![],
+        Mode::Single(_, tables) => tables.iter().map(|t| t.analysis.cleaning.clone()).collect(),
+        Mode::Multi(_, tables) => tables.iter().map(|(_, t)| t.analysis.cleaning.clone()).collect(),
+    };
+    let cleaning: Vec<_> = cleaning.into_iter().filter(|c| !c.is_empty()).collect();
+    let mut result = match mode {
         Mode::Failed(v) => v.to_string(),
         Mode::Single(mut run, mut tables) => {
             if let Some(e) = &namer_error {
@@ -1271,7 +1348,17 @@ pub fn finish(
             finish_multi(logs, nts, files, &ops, &options, start, progress)
         }
     };
-    with_input_checks(result, &input_checks)
+    if !input_checks.is_empty() {
+        result = with_field(result, "inputChecks", &input_checks);
+    }
+    if !cleaning.is_empty() || options.review_status.is_some() {
+        result = with_field(
+            result,
+            "dataCleaning",
+            &json!({"tables": cleaning, "review": options.review_status, "keptOriginals": options.kept_originals}),
+        );
+    }
+    result
 }
 
 fn finish_single(

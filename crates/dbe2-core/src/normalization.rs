@@ -1522,6 +1522,7 @@ pub fn synthesize_3nf(
         });
     }
     prefer_identifier_keys(&mut non, &keys, &cc.singleton_cover);
+    refer_by_identifier(&mut non, data, &cc.singleton_cover);
     establish_foreign_keys(&mut non);
     non
 }
@@ -1546,6 +1547,54 @@ fn prefer_identifier_keys(relations: &mut [Relation], table_keys: &[Vec<String>]
             .max_by_key(|a| score(a));
         if let Some(b) = best {
             rel.primary_key = vec![b.clone()];
+        }
+    }
+}
+
+/// When customer names happen to be unique, a name and a customer id determine each other, and the cover may keep
+/// `order_id -> customer_name`: the order then has no reference to the customer. A non-key column that is equivalent to
+/// the identifier another relation is keyed by is replaced by that identifier. The two determine each other, so the
+/// join stays lossless and no dependency is lost.
+fn refer_by_identifier(relations: &mut [Relation], data: &Table, cover: &[Fd]) {
+    let score = |c: &str| crate::keys::looks_like_identifier(c);
+    let keyed: Vec<(String, Vec<String>)> = relations
+        .iter()
+        .filter(|r| r.primary_key.len() == 1 && score(&r.primary_key[0]) > 0)
+        .map(|r| (r.primary_key[0].clone(), r.attributes.clone()))
+        .collect();
+    if keyed.is_empty() {
+        return;
+    }
+    let fds = singletons(cover);
+    for rel in relations.iter_mut() {
+        let mut changed = false;
+        for i in 0..rel.attributes.len() {
+            let name = rel.attributes[i].clone();
+            if rel.primary_key.contains(&name) {
+                continue;
+            }
+            let id = keyed.iter().find(|(id, attributes)| {
+                score(id) > score(&name)
+                    && attributes.contains(&name)
+                    && !rel.attributes.contains(id)
+                    && closure(std::slice::from_ref(&name), &fds).contains(id)
+            });
+            if let Some((id, _)) = id {
+                rel.attributes[i] = id.clone();
+                if let Some(fd) = &mut rel.original_fd {
+                    let rhs = fd.rhs.split(", ").map(|c| if c == name { id.as_str() } else { c });
+                    fd.rhs = rhs.collect::<Vec<_>>().join(", ");
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            rel.attributes = sorted(std::mem::take(&mut rel.attributes));
+            rel.rows = extract_relation_data(data, &rel.attributes);
+            rel.metadata = Metadata {
+                row_count: rel.rows.len() as f64,
+                attribute_types: infer_attribute_types(&rel.rows, &rel.attributes),
+            };
         }
     }
 }

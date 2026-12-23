@@ -22,6 +22,9 @@ const calls: string[] = [];
 /** The backend's uploads; Tauri sends the file name in a header the mock does not see, so tests name them in order. */
 const uploads: Array<{ name: string; bytes: Uint8Array }> = [];
 let uploadNames: string[] = [];
+/** What the backend's AI review answers; an error stands for a crashed review. */
+let review: (() => unknown) | null = null;
+let prepared: Record<string, unknown> = {};
 
 beforeAll(() => {
   (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver ??= class {
@@ -50,7 +53,9 @@ beforeAll(() => {
       uploads.push({ name: uploadNames[uploads.length] ?? `file${uploads.length}.csv`, bytes });
       return uploads.length - 1;
     }
+    if (cmd === 'engine_review') return review?.() ?? null;
     if (cmd === 'engine_prepare') {
+      prepared = p.options as Record<string, unknown>;
       const files = (p.uploads as number[]).map(i => uploads[i]);
       return JSON.parse(
         wasm.prepare(
@@ -78,6 +83,7 @@ afterEach(() => {
   cleanup();
   calls.length = 0;
   uploads.length = 0;
+  review = null;
   window.history.pushState({}, '', '/');
 });
 
@@ -149,6 +155,8 @@ describe('the app reaches the engine only through the backend', () => {
     for (let i = 1; i <= 40; i++) lines.push(`${i},${(i % 5) + 1},city${(i % 5) + 1},${i * 3}`);
     const csv = lines.join('\n');
     uploadNames = ['orders.csv'];
+    const status = { provider: 'local', model: 'test-model', connected: true, tables: 1, asked: 1, error: null };
+    review = () => ({ decisions: {}, status });
     await act(async () => {
       fireEvent.change(within(pane).getByTestId('files-add-input'), {
         target: { files: [new File([csv], 'orders.csv', { type: 'text/csv' })] },
@@ -164,6 +172,9 @@ describe('the app reaches the engine only through the backend', () => {
       await new Promise(r => setTimeout(r, 50));
     });
     await waitFor(() => expect(calls).toContain('result.views'), { timeout: 10000 });
+    // The AI review ran first; its answers reach the analysis and its outcome reaches the page.
+    expect(prepared).toMatchObject({ reviewDecisions: {}, reviewStatus: status });
+    expect(await screen.findByText(/Reviewed by test-model/)).toBeTruthy();
     const open = async (name: RegExp) => {
       await act(async () => {
         fireEvent.click(await screen.findByRole('button', { name }));

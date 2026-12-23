@@ -1,3 +1,5 @@
+// The settings defaults are one large `json!` object.
+#![recursion_limit = "256"]
 #![allow(clippy::regex_creation_in_loops)] // `re!` caches each compiled pattern in a OnceLock
 //! DBE₂ analysis engine.
 //!
@@ -78,6 +80,7 @@ mod memory_tests {
 
 pub mod analysis;
 pub mod api;
+pub mod cleaning;
 pub mod csv;
 pub mod data_processor;
 pub mod data_utils;
@@ -98,13 +101,16 @@ pub mod naming;
 pub mod nl;
 pub mod normalization;
 pub mod pipeline;
+pub mod plausibility;
 pub mod relations;
 pub mod reports;
 pub mod result_views;
+pub mod review;
 pub mod schema;
 pub mod settings;
 pub mod spreadsheet;
 pub mod sql_types;
+pub mod stacked;
 pub mod table;
 pub mod types;
 pub mod workflow;

@@ -36,6 +36,13 @@ export interface AppSettings {
   // Data Ingestion & CSV
   skipPreambleRows: boolean;
   mergeOverlappingFiles: boolean;
+  repairAnomalies: boolean;
+  /** Who reviews what the cleaning rules cannot settle: a model server on this machine, Claude, or nobody. */
+  aiReview: 'local' | 'claude' | 'off';
+  aiLocalUrl: string;
+  /** Empty: the first model the server offers. */
+  aiLocalModel: string;
+  aiClaudeModel: string;
 
   // Dependency Mining & Analysis
   maxLhsSize: number;

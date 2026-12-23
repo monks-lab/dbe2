@@ -1,12 +1,12 @@
 [package]
 name = "dbe2"
-version = "10.0.1"
+version = "11.0.0"
 description = "DBE₂ — turn raw CSVs into normalized database schemas"
 authors = ["Miskatul Anwar <miskatul.anwar.csecu@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/monks-lab/dbe2"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.94.1"
 
 [lib]
 name = "dbe2_lib"
@@ -42,13 +42,16 @@ tokenizers = { version = "0.21", default-features = false, features = ["fancy-re
 memmap2 = "0.9"
 # Batch export: rayon serializes the files across cores, tokio (Tauri's async runtime) writes them concurrently.
 rayon = "1"
-tokio = { version = "1", features = ["fs", "rt", "sync"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt", "sync", "time"] }
 
 # Desktop only: remember the window's size, position and maximized state between launches.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-window-state = "2"
 # A second launch hands its files to the running window.
 tauri-plugin-single-instance = "2"
+# AI review of messy data (src/review.rs): Claude through the official SDK, or a model server on this machine.
+anthropic = "0.5"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
 # In-app updates from GitHub releases, and the restart after installing one.
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"

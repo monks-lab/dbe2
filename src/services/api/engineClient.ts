@@ -115,11 +115,28 @@ function runNative(
           }
         }
       }
+      // The model answers before the analysis, since its answers decide what is cleaned and which rules count.
+      const review: Record<string, unknown> = {};
+      if (options.repairAnomalies !== false && (options.aiReview === 'local' || options.aiReview === 'claude')) {
+        try {
+          const r = await invoke<{ decisions: unknown; status: unknown } | null>('engine_review', {
+            runId,
+            uploads,
+            operations,
+            options: engineOptions(options, { notes, skipped }),
+            onProgress: channel,
+          });
+          if (r) Object.assign(review, { reviewDecisions: r.decisions, reviewStatus: r.status });
+        } catch (e) {
+          notes.push(`The AI review failed (${asError(e).message}); the data was cleaned by the rules only.`);
+        }
+        if (cancelled) throw new Error('Processing was cancelled.');
+      }
       const run = await invoke<{ session: number; naming: Array<{ key: string; columns: string[] }> }>('engine_prepare', {
         runId,
         uploads,
         operations,
-        options: engineOptions(options, { notes, skipped }),
+        options: { ...engineOptions(options, { notes, skipped }), ...review },
         onProgress: channel,
       });
       if (cancelled) throw new Error('Processing was cancelled.');

@@ -5,6 +5,7 @@ import { useResultViews, type ResultViews } from '../hooks/useResultViews';
 import { useCopy } from '../hooks/useCopy';
 import { saveFileInBackground } from '../utils/saveFile';
 import { InputChecksSection } from '../components/output/InputChecksSection';
+import { DataCleaningSection } from '../components/output/DataCleaningSection';
 import { NormalFormSection } from '../components/output/NormalFormSection';
 import { FunctionalDependenciesSection } from '../components/output/FunctionalDependenciesSection';
 import { KeysSection } from '../components/output/KeysSection';
@@ -29,6 +30,7 @@ interface ResultsScreenProps {
   results: any | null;
   onGoData: () => void;
   onMerge: () => void;
+  onKeepOriginals: (ids: string[]) => void;
 }
 
 /** Placeholder rows while the engine prepares the views. */
@@ -70,7 +72,7 @@ export function ResultsScreen(props: ResultsScreenProps) {
   return <ResultsContent {...props} v={views.views} />;
 }
 
-function ResultsContent({ results, onMerge, v }: Omit<ResultsScreenProps, "onGoData"> & { v: ResultViews }) {
+function ResultsContent({ results, onMerge, onKeepOriginals, v }: Omit<ResultsScreenProps, "onGoData"> & { v: ResultViews }) {
   const [tab, setTab] = useState<Tab>('overview');
   const { copied, copy } = useCopy();
 
@@ -134,6 +136,7 @@ function ResultsContent({ results, onMerge, v }: Omit<ResultsScreenProps, "onGoD
         {tab === 'overview' && (
           <>
             <InputChecksSection checks={results.inputChecks} onMerge={onMerge} />
+            <DataCleaningSection key={results.resultId} cleaning={results.dataCleaning} onKeepOriginals={onKeepOriginals} />
             {!v.isMultiTable && (
               <div className="m-panel m-journey">
                 <NormalizationJourney levels={levels} />

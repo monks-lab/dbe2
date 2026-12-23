@@ -20,6 +20,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/button';
+import { isTauriMobile } from '../utils/platform';
 import { Input, NumberField } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SimpleSelect } from '@/components/ui/select';
@@ -72,9 +73,9 @@ const CATEGORIES: CategoryMeta[] = [
   },
   {
     id: 'ingestion',
-    label: 'Data Ingestion & CSV',
+    label: 'Data Ingestion & Cleaning',
     icon: FileSpreadsheet,
-    keywords: 'csv spreadsheet header preamble banner skip merge overlapping files import header detection spreadsheets multi-file merging',
+    keywords: 'clean cleaning anomalies typo missing ai llm ollama claude review csv spreadsheet header preamble banner skip merge overlapping files import header detection spreadsheets multi-file merging',
   },
   {
     id: 'analysis',
@@ -369,6 +370,94 @@ export default function SettingsPage({ onBack }: Props) {
                 />
               }
             />
+            <SettingRow
+              id="set-repair-anomalies"
+              label="Repair typos, gaps and mixed formats"
+              control={
+                <Switch
+                  id="set-repair-anomalies"
+                  checked={settings.repairAnomalies}
+                  onCheckedChange={v => update({ repairAnomalies: v })}
+                />
+              }
+            />
+            {settings.repairAnomalies && !isTauriMobile() && (
+              <>
+            <SettingRow
+              id="set-ai-review"
+              label="AI review of what the rules cannot settle"
+              control={
+                <SimpleSelect
+                  id="set-ai-review"
+                  value={settings.aiReview}
+                  onValueChange={v => update({ aiReview: v as 'local' | 'claude' | 'off' })}
+                  options={[
+                    { value: 'local', label: 'Local model (Ollama, LM Studio)' },
+                    { value: 'claude', label: 'Claude (sends table samples)' },
+                    { value: 'off', label: 'Off' },
+                  ]}
+                />
+              }
+            />
+            {settings.aiReview === 'local' && (
+              <>
+            <SettingRow
+              id="set-ai-url"
+              label="Model server address"
+              control={
+                <Input
+                  key={settings.aiLocalUrl}
+                  id="set-ai-url"
+                  className="w-64 max-w-full"
+                  spellCheck={false}
+                  defaultValue={settings.aiLocalUrl}
+                  placeholder="http://127.0.0.1:11434"
+                  onBlur={e => e.target.value !== settings.aiLocalUrl && update({ aiLocalUrl: e.target.value })}
+                />
+              }
+            />
+            <SettingRow
+              id="set-ai-local-model"
+              label="Model name"
+              control={
+                <Input
+                  key={settings.aiLocalModel}
+                  id="set-ai-local-model"
+                  className="w-64 max-w-full"
+                  spellCheck={false}
+                  defaultValue={settings.aiLocalModel}
+                  placeholder="First installed model"
+                  onBlur={e => e.target.value !== settings.aiLocalModel && update({ aiLocalModel: e.target.value })}
+                />
+              }
+            />
+              </>
+            )}
+            {settings.aiReview === 'claude' && (
+              <>
+            <SettingRow
+              id="set-ai-claude-model"
+              label="Claude model"
+              control={
+                <Input
+                  key={settings.aiClaudeModel}
+                  id="set-ai-claude-model"
+                  className="w-64 max-w-full"
+                  spellCheck={false}
+                  defaultValue={settings.aiClaudeModel}
+                  placeholder="claude-opus-5-6"
+                  onBlur={e => e.target.value !== settings.aiClaudeModel && update({ aiClaudeModel: e.target.value })}
+                />
+              }
+            />
+                <p className="py-3 text-sm text-gray-700">
+                  Sends column names, example values and suspicious values to the Claude API. Sign in with <code>ant auth login</code>, or set{' '}
+                  <code>ANTHROPIC_API_KEY</code>, then restart the app.
+                </p>
+              </>
+            )}
+              </>
+            )}
           </div>
         );
 
