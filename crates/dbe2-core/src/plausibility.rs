@@ -11,8 +11,11 @@
 //! - **Quantities, dates and measurements do not identify things**, alone or in combination.
 //! - **Common geography is known**: a postcode decides its city, a city its region.
 //!
-//! Whatever is dropped still depends on the table's key, so every split stays lossless. Small tables (textbook
-//! examples) are normalized by every dependency, as before. A language model's verdict settles the doubtful cases.
+//! - **The more columns, the more coincidences.** A short, wide table (a sheet of 14 museum objects with 28 columns)
+//!   needs as much evidence as it takes to rule out chance among all its pairs of columns.
+//!
+//! Whatever is dropped still depends on the table's key, so every split stays lossless. Short, narrow tables (textbook
+//! examples) are normalized by every dependency. A language model's verdict settles the doubtful cases.
 
 use crate::cleaning::{
     code_shaped, encode, id_like, measure_like, plain_number, read_date, Decisions, Encoded, Verdict,
@@ -22,8 +25,10 @@ use crate::table::Table;
 use crate::types::{same_set, Fd};
 use std::collections::{HashMap, HashSet};
 
-/// Below this many rows every dependency counts.
+/// Below this many rows every dependency of a narrow table counts.
 const MIN_ROWS: usize = 100;
+/// A shorter table with this many columns is judged too: it has too few rows to rule out chance.
+const WIDE: usize = 10;
 /// Bits of evidence (cases that could have contradicted the rule, times how unlikely agreement by chance is).
 const IDENTIFIER_BITS: f64 = 6.0;
 const OTHER_BITS: f64 = 30.0;
@@ -65,6 +70,8 @@ struct Facts<'a> {
     names: &'a [String],
     e: Encoded,
     rows: usize,
+    /// Fewer than `MIN_ROWS` rows.
+    short: bool,
     /// Different values per column (an empty cell counts as one).
     distinct: Vec<usize>,
     /// Numbers, dates and measurements that are not identifiers.
@@ -124,6 +131,7 @@ impl<'a> Facts<'a> {
         Facts {
             names,
             rows: t.len(),
+            short: t.len() < MIN_ROWS,
             distinct,
             quantity,
             single,
@@ -189,6 +197,8 @@ impl<'a> Facts<'a> {
             .filter(|d| !xs.contains(d) && *d != a && self.single[*d].contains(&a))
             .filter(|d| xs.iter().all(|x| self.single[*d].contains(x)))
             .filter(|d| xs.len() > 1 || self.rep[*d] != self.rep[xs[0]])
+            // In a few rows, nearly every column with long texts decides the others.
+            .filter(|d| !self.short || id_like(&self.names[*d]))
             .min_by_key(|d| (self.distinct[*d], *d))
     }
 
@@ -251,6 +261,63 @@ fn starts_with_number(v: &str) -> bool {
             .all(|c| c.is_alphabetic() || matches!(c, '%' | '.' | ' '))
 }
 
+/// `material_english` is named after `material`, so it describes it.
+fn named_after(a: &str, x: &str) -> bool {
+    let (a, x) = (a.to_lowercase(), x.to_lowercase());
+    a.strip_prefix(x.as_str())
+        .is_some_and(|rest| rest.starts_with(['_', ' ', '-']) && rest.chars().any(char::is_alphabetic))
+}
+
+impl Facts<'_> {
+    /// Bits of evidence that "column `x` decides column `a`" needs.
+    fn needed(&self, x: usize, a: usize) -> f64 {
+        if !self.short {
+            return if id_like(&self.names[x]) {
+                IDENTIFIER_BITS
+            } else {
+                OTHER_BITS
+            };
+        }
+        if id_like(&self.names[x]) {
+            0.0
+        } else if named_after(&self.names[a], &self.names[x]) {
+            IDENTIFIER_BITS
+        } else {
+            self.chance_bits()
+        }
+    }
+
+    /// Two values of `x` occur more than once. One repeated value (`Knots`, four times) is a single case.
+    fn repeats(&self, x: usize) -> bool {
+        let mut count: HashMap<u32, usize> = HashMap::new();
+        for c in self.e.codes[x].iter().filter(|c| **c != 0) {
+            *count.entry(*c).or_default() += 1;
+        }
+        count.values().filter(|n| **n > 1).count() > 1
+    }
+
+    /// Evidence that no pair of columns is expected to reach by chance.
+    fn chance_bits(&self) -> f64 {
+        let n = self.names.len() as f64;
+        (n * (n - 1.0)).max(2.0).log2()
+    }
+
+    fn joint_needed(&self) -> f64 {
+        if self.short {
+            // Pairs of columns that decide a third one.
+            let n = self.names.len() as f64;
+            self.chance_bits() + (n / 2.0).log2()
+        } else {
+            OTHER_BITS
+        }
+    }
+
+    /// Only columns that belong to `x`, or never vary, lie between `x` and `a`.
+    fn beside(&self, x: usize, a: usize, belongs: &HashSet<usize>) -> bool {
+        (x.min(a) + 1..x.max(a)).all(|c| belongs.contains(&c) || self.distinct[c] < 2)
+    }
+}
+
 enum Judgement {
     Keep,
     /// Another column of the same class speaks for this one, or the dependent never varies.
@@ -283,19 +350,15 @@ fn judge(f: &mut Facts, lhs: &[String], a: usize, entities: &HashSet<usize>) -> 
         if f.quantity[x] || (0..f.names.len()).any(within) {
             return Judgement::Redundant;
         }
-        let needed = if id_like(&f.names[x]) {
-            IDENTIFIER_BITS
-        } else {
-            OTHER_BITS
-        };
-        if f.evidence(x, a) >= needed {
+        let repeats = !f.short || id_like(&f.names[x]) || f.repeats(x);
+        if repeats && f.evidence(x, a) >= f.needed(x, a) {
             return Judgement::Keep;
         }
         return Judgement::Doubtful(
             "Holds on every row, but too few different cases could have contradicted it".into(),
         );
     }
-    if !may_join(f, &xs, entities) || f.joint_evidence(&xs, a) < OTHER_BITS {
+    if !may_join(f, &xs, entities) || f.joint_evidence(&xs, a) < f.joint_needed() {
         Judgement::Redundant
     } else {
         Judgement::Keep
@@ -311,7 +374,8 @@ fn may_join(f: &Facts, xs: &[usize], entities: &HashSet<usize>) -> bool {
 /// Keep the dependencies that should shape the schema. The others are replaced by "the key decides it". Returns the
 /// coincidences worth showing.
 pub fn keep_meaningful(t: &Table, fds: &mut Vec<Fd>, key: &[String], decisions: &Decisions) -> Vec<Verdict> {
-    if t.len() < MIN_ROWS || key.is_empty() || fds.is_empty() {
+    let textbook = t.len() < MIN_ROWS && t.columns_raw().len() < WIDE;
+    if textbook || key.is_empty() || fds.is_empty() {
         return Vec::new();
     }
     let mut f = Facts::new(t, fds, key);
@@ -331,7 +395,7 @@ pub fn keep_meaningful(t: &Table, fds: &mut Vec<Fd>, key: &[String], decisions: 
                 let xs: Vec<usize> = d.lhs.iter().filter_map(|c| f.index.get(c.as_str()).copied()).collect();
                 let a = f.index.get(d.rhs_name().as_str());
                 a.is_some_and(|&a| {
-                    f.distinct[a] > 1 && may_join(&f, &xs, &entities) && f.joint_evidence(&xs, a) >= OTHER_BITS
+                    f.distinct[a] > 1 && may_join(&f, &xs, &entities) && f.joint_evidence(&xs, a) >= f.joint_needed()
                 })
             });
         }
@@ -366,7 +430,7 @@ pub fn keep_meaningful(t: &Table, fds: &mut Vec<Fd>, key: &[String], decisions: 
                 }
                 kept.push(d);
             }
-            Judgement::Doubtful(reason) if listed.len() < MAX_LISTED => listed.push(Verdict {
+            Judgement::Doubtful(reason) if f.short || listed.len() < MAX_LISTED => listed.push(Verdict {
                 determinant: d.lhs,
                 dependent: rhs,
                 real: false,
@@ -375,6 +439,35 @@ pub fn keep_meaningful(t: &Table, fds: &mut Vec<Fd>, key: &[String], decisions: 
             _ => {}
         }
     }
+    // With few rows, a weak rule about something established is believed if the column stands beside it: in
+    // `prefix, buyer, role, date`, the prefix belongs to the buyer that decides the date.
+    if f.short {
+        let mut again = true;
+        while again {
+            again = false;
+            for v in std::mem::take(&mut listed) {
+                let (x, a) = (f.index[v.determinant[0].as_str()], f.index[v.dependent.as_str()]);
+                let own = |d: &&Fd| d.lhs.len() == 1 && d.lhs[0] == f.names[x];
+                let belongs: HashSet<usize> = kept
+                    .iter()
+                    .filter(own)
+                    .map(|d| f.index[d.rhs_name().as_str()])
+                    .collect();
+                let refuted = decisions.verdict(&v.determinant, &v.dependent).is_some();
+                let taken = entities.contains(&a)
+                    || kept
+                        .iter()
+                        .any(|d| d.rhs_name() == v.dependent && !same_set(&d.lhs, key) && d.lhs != v.determinant);
+                if !refuted && !taken && entities.contains(&x) && f.beside(x, a, &belongs) {
+                    kept.push(Fd::new(v.determinant, v.dependent, 1.0, 1.0, 0.0, f.distinct[x] as f64));
+                    again = true;
+                } else {
+                    listed.push(v);
+                }
+            }
+        }
+    }
+    listed.truncate(MAX_LISTED);
     // A column that never varies says nothing about where it belongs; its neighbours do.
     let varies = |c: &usize| f.distinct[*c] > 1;
     let decides = |x: &str, c: usize, kept: &[Fd]| {
@@ -463,6 +556,56 @@ mod tests {
         assert!(known("zip", "city") && known("ship_city", "ship_region") && known("City Code", "region"));
         assert!(!known("city", "state") && !known("ship_city", "bill_region") && !known("state", "city"));
         assert!(starts_with_number("37 patients") && starts_with_number("98%") && !starts_with_number("2nd-street 4"));
+    }
+
+    /// Four purchases of 14 objects in a sheet of 11 columns: the buyer decides the date, and nothing else is a rule.
+    #[test]
+    fn short_wide_tables_need_evidence_too() {
+        let names = [
+            "object", "prefix", "buyer", "date", "title", "culture", "period", "dated", "size", "medium", "colour",
+        ];
+        let mut t = Table::with_columns(&names);
+        for (i, b) in [0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3].into_iter().enumerate() {
+            let row = [
+                format!("O{i}"),
+                if b < 3 {
+                    "bought in 1898 from"
+                } else {
+                    "bought in 1899 from"
+                }
+                .into(),
+                format!("Buyer {}", ["A", "B", "C", "D"][b]),
+                format!("1898-0{}-01", b + 1),
+                format!("Title {i}"),
+                format!("Culture {}", i / 2),
+                if b < 3 { "" } else { "late" }.into(),
+                format!("c{i}"),
+                format!("{i} cm"),
+                format!("m{}", i % 5),
+                format!("k{}", i % 7),
+            ];
+            t.push_row(row.map(Cell::str).to_vec());
+        }
+        let fd = |l: &str, r: &str| Fd::new(vec![l.into()], r.into(), 1.0, 1.0, 0.0, 1.0);
+        let mut fds: Vec<Fd> = names[1..].iter().map(|c| fd("object", c)).collect();
+        fds.extend([
+            fd("buyer", "date"),
+            fd("date", "buyer"),
+            fd("buyer", "prefix"),
+            fd("buyer", "period"),
+            fd("prefix", "period"),
+            fd("period", "prefix"),
+        ]);
+        keep_meaningful(&t, &mut fds, &["object".into()], &Decisions::default());
+        let mut rules: Vec<(String, String)> = fds
+            .iter()
+            .filter(|f| f.lhs != ["object"])
+            .map(|f| (f.lhs[0].clone(), f.rhs_name()))
+            .collect();
+        rules.sort();
+        let want = [("buyer", "date"), ("buyer", "prefix")].map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(rules, want);
+        assert!(named_after("Material English", "material") && !named_after("Place 2", "Place"));
     }
 
     /// 200 visits to 20 clinics in 16 districts: `district -> open` holds because few districts have two clinics.

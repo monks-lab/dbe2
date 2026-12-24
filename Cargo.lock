@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "dbe2"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "anthropic",
  "base64 0.23.1",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "dbe2-core"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "calamine",
  "encoding_rs",
@@ -1231,7 +1231,7 @@ dependencies = [
 
 [[package]]
 name = "dbe2-wasm"
-version = "11.0.0"
+version = "11.0.1"
 dependencies = [
  "dbe2-core",
  "js-sys",

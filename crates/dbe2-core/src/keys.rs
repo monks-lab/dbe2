@@ -53,10 +53,16 @@ pub(crate) fn looks_like_identifier(name: &str) -> u8 {
     if re!(r"(^|[_\s-])id$").is_match(&n) || re!(r"[a-z0-9](ID|Id)$").is_match(name) {
         return 2;
     }
-    if re!(r"(^|[_\s-])(no|num|number|code|key)$").is_match(&n) {
+    if re!(r"(^|[_\s-])(no|num|number|code|key)$").is_match(&n) || re!(r"[a-z](No|Number|Code|Key)$").is_match(name) {
         return 1;
     }
     0
+}
+
+/// `SortNumber` puts the rows in order. It is a number for the thing only if there is no other.
+fn orders_rows(name: &str) -> bool {
+    re!(r"(?i)^(sort|row|line|seq|sequence|display)[_\s-]").is_match(name)
+        || re!(r"(?i)^(sort|sequence|display)(no|num|number|key|code)$").is_match(name)
 }
 
 /// Choose a primary key; adds a surrogate column to `rows`/`attributes` when nothing usable exists.
@@ -93,7 +99,11 @@ pub fn choose_key(
         .map(|c| (c.clone(), looks_like_identifier(c)))
         .filter(|(_, s)| *s > 0)
         .collect();
-    id_cols.sort_by(|a, b| b.1.cmp(&a.1).then(pos(&a.0).cmp(&pos(&b.0))));
+    id_cols.sort_by(|a, b| {
+        (b.1.cmp(&a.1))
+            .then(orders_rows(&a.0).cmp(&orders_rows(&b.0)))
+            .then(pos(&a.0).cmp(&pos(&b.0)))
+    });
     if let Some((c, _)) = id_cols.first() {
         return KeyChoice {
             primary_key: vec![c.clone()],

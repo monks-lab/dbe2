@@ -24,10 +24,11 @@ The files are not part of this repository. Put them in one folder:
 cargo run --release -p dbe2-core --example erd_eval -- <folder> [answers folder]
 ```
 
-`ERD_EVAL_VERBOSE=1` lists every repair. With an answers folder, the question for the language model is written to
+`ERD_EVAL_VERBOSE=1` lists every repair. `ERD_EVAL_DESIGNS=<file>` compares with other
+designs, in the format of `designs.json`. With an answers folder, the question for the language model is written to
 `<name>.prompt.txt`. Save the model's answer as `<name>.json` and run again.
 
-## Results (11.0.0)
+## Results (11.0.1)
 
 F1 counts columns placed in the right table. "Before" is the engine without this release's schema rules.
 
