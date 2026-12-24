@@ -5,6 +5,22 @@ All notable changes to DB2E are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [11.0.1] - 2026-12-24
+
+### Fixed
+
+- **Short, wide sheets** (fewer than 100 rows, 10 columns or more) no longer get tables built on coincidences. A sheet of
+  14 museum objects made `Registration Date` decide the material. A rule now needs more evidence than chance would give
+  among that many columns, and must hold for at least two repeated values. Narrow tables are normalized as before.
+- **Commas in names, places and measurements** are no longer lists: `Dahlgren de Jordan, Barbro` in a *Collector* column,
+  `Oaxaca, Mexico` in a *Place* column, `11,5 cm`, and `109 cm, 1200 [Haga]`.
+- **Lists with semicolons** such as `hout ; veren` are recognized when only a few cells hold several values.
+  `;Guatemala; Antigua`, with an empty first level, is a path and stays whole.
+- **Primary key**: `ObjectNumber` and similar names without a separator count as identifiers, and are preferred to columns
+  that only order the rows (`SortNumber`).
+
 ## [11.0.0] - 2026-12-24
 
 DBE2 now handles messy data. Before this release one typo, gap or date in another format could hide a rule and break

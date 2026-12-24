@@ -162,11 +162,22 @@ pub fn list_tokens(text: &str) -> Option<Vec<String>> {
         if !text.contains(d) {
             continue;
         }
+        // `;Guatemala; Antigua`: an empty first level, so the parts are levels of one path.
+        if matches!(d, ";" | "|") && text.starts_with(d) && !text.ends_with(d) {
+            return None;
+        }
         let tokens: Vec<String> = text
             .split(d)
             .map(|t| js::trim(t).to_string())
             .filter(|t| !t.is_empty())
             .collect();
+        // `11,5 cm` and `109 cm, 1200 [Haga]` are measurements.
+        let measure = |t: &String| {
+            re!(r"^[0-9][0-9.]*(\s*([x×]|mm|cm|dm|m|km|in|ft|g|kg|lb|oz|ml|l|[0-9.]+|\[.*\]))*$").is_match(t)
+        };
+        if d == "," && tokens.iter().all(measure) && text.contains(char::is_alphabetic) {
+            return None;
+        }
         // Commas without a space after them are not prose, so the items may be longer.
         let words = if d == "," && !text.contains(", ") { 5 } else { 3 };
         if tokens.len() >= 2 && tokens.iter().all(|t| re!(r"\s+").split(t).count() <= words) {
@@ -189,7 +200,13 @@ pub struct AtomicityResult {
 }
 
 fn free_text_column(name: &str) -> bool {
-    re!(r"(?i)(^|[_\s-])(name|address|street|city|location|desc|description|comment|note|notes|title|text|remark|remarks|phone|email|url|summary|bio)($|[_\s-])")
+    re!(r"(?i)(^|[_\s-])(name|address|street|city|location|place|locality|origin|site|venue|desc|description|comment|note|notes|title|text|remark|remarks|phone|email|url|summary|bio)($|[_\s-])")
+        .is_match(name)
+}
+
+/// A column for one person or organization, where a comma is part of the name: `Dahlgren de Jordan, Barbro`.
+fn one_party(name: &str) -> bool {
+    re!(r"(?i)(^|[_\s-])(donor|seller|buyer|collector|owner|author|artist|creator|maker|painter|curator|editor|publisher|supplier|vendor|manufacturer|customer|client|person|contact|manager|employee|teacher|instructor|director|purchaser|sender|recipient)$")
         .is_match(name)
 }
 
@@ -243,8 +260,14 @@ pub fn check_atomicity(data: &Table) -> AtomicityResult {
             0.0
         };
         let prose = avg_words > 2.0 && tight * 20 < lists.len() * 19;
-        let free_text = free_text_column(&attr) || prose || is_hierarchy(&lists);
-        let enough = share >= 0.3 || (share >= 0.05 && shares_vocabulary(&lists, &singles));
+        let alone = lists.iter().flatten().any(|item| singles.contains_key(item));
+        // Semicolons hardly occur inside a value, so a few cells are enough.
+        let marked = list_like.iter().filter(|v| v.value.contains([';', '|'])).count();
+        let party = one_party(&attr) && marked == 0 && tight == 0 && !alone;
+        let free_text = free_text_column(&attr) || prose || party || is_hierarchy(&lists);
+        let enough = share >= 0.3
+            || (share >= 0.05 && shares_vocabulary(&lists, &singles))
+            || (share >= 0.1 && marked >= 2 && marked == lists.len() && alone);
         let atomic = !enough || free_text;
         res.atomicity.insert(attr.clone(), atomic);
         if !atomic {
@@ -312,6 +335,15 @@ mod list_tests {
             "authors",
             (0..60).map(|i| format!("{{\"A. Lee{i}\",\"B. Chen{i}\"}}"))
         ));
+        assert!(atomic("Width", (0..9).map(|i| format!("{i}1,5 cm, 1{i}00 [Haga]"))));
+        assert!(atomic("Collector", (0..9).map(|i| format!("Jordan{i}, Barbro"))));
+        assert!(atomic("Place 2", (0..9).map(|i| format!("Oaxaca{i}, Mexico"))));
+        assert!(atomic("culture", (0..9).map(|i| format!(";Guatemala; Antigua{i}"))));
+        assert!(!atomic("skills", (0..3).map(|i| format!("Java{i}, Python"))));
+        assert!(!atomic("contacts", (0..3).map(|i| format!("555-123{i}, 555-987{i}"))));
+        let medium =
+            |i: usize| ["hout ; veren", "hout", "klei", "hout ; riet", "klei", "klei", "wol"][i % 7].to_string();
+        assert!(!atomic("Medium", (0..14).map(medium)));
         // One film in six has several languages, all of which other films have alone.
         let language = |i: usize| match i % 6 {
             0 => "English,French".to_string(),

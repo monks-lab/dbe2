@@ -123,7 +123,7 @@ pub struct Open {
 
 /// A column whose name says it identifies something.
 pub fn id_like(name: &str) -> bool {
-    re!(r"(?i)(^|[_\s-])(id|ids|code|key|no|nr|num|number|sku|isbn|ean|upc|uuid|guid|email|ssn|vin|iban)$|[a-z](Id|ID|Code|No)$")
+    re!(r"(?i)(^|[_\s-])(id|ids|code|key|no|nr|num|number|sku|isbn|ean|upc|uuid|guid|email|ssn|vin|iban)$|[a-z](Id|ID|Code|No|Number)$")
         .is_match(name)
 }
 

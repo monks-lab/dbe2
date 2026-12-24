@@ -90,7 +90,12 @@ fn check_cells(dirty: &[u8], clean: &[u8], decisions: &Decisions) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let folder = args.first().expect("a folder with <name>-dirty.csv files");
-    let designs: Value = serde_json::from_str(include_str!("../../../examples/erd-eval/designs.json")).unwrap();
+    // `ERD_EVAL_DESIGNS` names another file of designs, for data that is not in the list.
+    let designs = match std::env::var("ERD_EVAL_DESIGNS") {
+        Ok(path) => std::fs::read_to_string(path).unwrap(),
+        Err(_) => include_str!("../../../examples/erd-eval/designs.json").to_string(),
+    };
+    let designs: Value = serde_json::from_str(&designs).unwrap();
     let ops: Vec<String> = OPS.iter().map(|s| s.to_string()).collect();
     for (name, design) in designs.as_object().unwrap() {
         let Ok(bytes) = std::fs::read(format!("{folder}/{name}-dirty.csv")) else {

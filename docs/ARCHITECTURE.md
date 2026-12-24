@@ -77,8 +77,8 @@ id; `keptOriginals` lists the ids the user undid. The desktop UI calls `engine_r
    `reviewDecisions`: merges are applied while cleaning, and dependencies judged coincidental are left out of key
    discovery and the schema (`review::drop_coincidences`), without making a split lossy.
 
-`plausibility::keep_meaningful` runs after key discovery. For tables with 100 rows or more it keeps only the dependencies
-a designer would act on: evidence is counted per entity, quantities identify nothing, and a column that merely names an
+`plausibility::keep_meaningful` runs after key discovery. For tables with 100 rows or more, or 10 columns or more, it keeps
+only the dependencies a designer would act on: evidence is counted per entity, quantities identify nothing, and a column that merely names an
 identified entity gets no table of its own. A model's verdict settles the doubtful ones. `stacked::split` separates
 tables under each other before a file is read. All of this is off when *Repair typos, gaps and mixed formats* is off.
 `cargo run --release -p dbe2-core --example erd_eval` compares the result with hand-made designs (`examples/erd-eval`).
