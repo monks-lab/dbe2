@@ -53,6 +53,7 @@ const probe = () => {
   };
   for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width: 1300, height: 820 } });
+    await page.addInitScript(() => localStorage.setItem('dbe2.walkthrough', 'done')); // the first-launch tour
     await page.addInitScript(t => localStorage.setItem('dbe2.theme', t), theme);
     await page.goto(URL);
     await page.getByRole('button', { name: 'Start' }).click(); // the launch dialog asks for a workspace name

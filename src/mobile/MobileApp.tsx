@@ -1,14 +1,13 @@
 /**
  * DBE₂ for phones and tablets (the Android app): the desktop app's features in a touch layout.
  * Workspaces (switch, create, rename, colour, close) replace the tab strip; each workspace has three screens
- * (Data, Pipeline, Results) behind a bottom bar. Settings hold AI table names, the dark theme and a full reset.
+ * (Data, Pipeline, Results) behind a bottom bar. Settings hold the profile, the dark theme and a full reset.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 // Tailwind, the design tokens and the diagram / code styles the shared result views are built with.
 import '../styles/App.css';
 import './mobile.css';
 import { useWorkspaceTabs, type TabStatus } from '../hooks/useWorkspaceTabs';
-import { useModelNaming } from '../hooks/useModelNaming';
 import { useAppSettings } from '../hooks/useAppSettings';
 import { SETTINGS_PRESETS } from '../services/appSettings';
 import { useTheme } from '../theme/theme';
@@ -18,6 +17,7 @@ import { ErrorBoundary } from '../components/common/ErrorBoundary';
 import { MobileWorkspace } from './MobileWorkspace';
 import { ConfirmSheet, WorkspaceForm, WorkspacesSheet } from './WorkspaceSheets';
 import { Sheet, Switch } from './ui';
+import { Walkthrough, walkthroughSeen } from '../components/Walkthrough';
 
 type Dialog =
   | { kind: 'workspaces' }
@@ -27,14 +27,14 @@ type Dialog =
   | { kind: 'close'; id: string }
   | { kind: 'reset' }
   // As on the desktop: the first workspace is named on launch, and closing the last one names its replacement.
+  | { kind: 'tour' }
   | { kind: 'first' }
   | { kind: 'replace-last'; id: string };
 
 export default function MobileApp() {
   const { tabs, activeId, nextDefaultName, status, addTab, closeTab, renameTab, setTabColor, suggestTitle, selectTab, setStatus } =
     useWorkspaceTabs();
-  const [dialog, setDialog] = useState<Dialog | null>({ kind: 'first' });
-  const [aiNames, setAiNames] = useModelNaming();
+  const [dialog, setDialog] = useState<Dialog | null>(() => ({ kind: walkthroughSeen() ? 'first' : 'tour' }));
   const { settings, update: updateSettings, applyPreset, reset: resetSettings } = useAppSettings();
   const { theme, toggle: toggleTheme } = useTheme();
   // In-app feedback on what the user just did; run outcomes go through notify(), which picks toast or system notification.
@@ -107,6 +107,7 @@ export default function MobileApp() {
           onDismiss={done}
         />
       )}
+      {dialog?.kind === 'tour' && <Walkthrough onDone={() => setDialog({ kind: 'first' })} />}
       {dialog?.kind === 'first' && tabs[0] && (
         <WorkspaceForm
           title="Name your workspace"
@@ -196,13 +197,6 @@ export default function MobileApp() {
                   <option key={p.id} value={p.id}>{p.label}</option>
                 ))}
               </select>
-            </div>
-            <div className="m-row">
-              <span className="m-row-text">
-                <strong>AI table names</strong>
-                <small>Slower: a few seconds per table</small>
-              </span>
-              <Switch on={aiNames} onChange={setAiNames} label="AI table names" />
             </div>
             <div className="m-row">
               <span className="m-row-text">

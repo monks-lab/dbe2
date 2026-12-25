@@ -7,7 +7,7 @@
 //! 2. spellings that differ only in case, spacing or punctuation;
 //! 3. cells that contradict a dependency nearly every other row obeys (a typo, a gap, or a conflicting value).
 //!
-//! What the data does not settle is reported, not changed, unless a language model's answer ([`crate::review`])
+//! What the data does not settle is reported, not changed, unless a language model's answer ([`crate::agent`])
 //! decides it. Model answers are only ever choices between values and columns that exist in the table. Every repair is
 //! listed in the [`CleaningReport`] with an id, and a repair whose id is in `keep` is not made.
 
@@ -41,6 +41,9 @@ pub struct Verdict {
 pub struct Decisions {
     pub merges: Vec<Merge>,
     pub dependencies: Vec<Verdict>,
+    /// Ids of the rule-based repairs the model approved; nothing else is repaired. `None`: every repair is made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved: Option<HashSet<String>>,
 }
 
 impl Decisions {
@@ -442,10 +445,27 @@ fn apply(t: &mut Table, c: usize, map: &HashMap<String, String>) {
 
 struct Cleaner<'a> {
     keep: &'a HashSet<String>,
+    approved: Option<&'a HashSet<String>>,
     report: CleaningReport,
 }
 
-impl Cleaner<'_> {
+impl<'a> Cleaner<'a> {
+    fn new(table: &str, decisions: &'a Decisions, keep: &'a HashSet<String>) -> Self {
+        Cleaner {
+            keep,
+            approved: decisions.approved.as_ref(),
+            report: CleaningReport {
+                table: table.to_string(),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// The user keeps the original, or the model did not approve this repair.
+    fn refused(&self, id: &str) -> bool {
+        self.keep.contains(id) || self.approved.is_some_and(|a| !a.contains(id))
+    }
+
     fn id(&self, kind: &str, column: &str, from: &str, to: &str) -> String {
         format!("{}/{kind}/{column}/{from}/{to}", self.report.table)
     }
@@ -463,10 +483,10 @@ impl Cleaner<'_> {
         let column = values.name.clone();
         let mut pairs: Vec<(&String, &String)> = map.iter().filter(|(f, to)| f != to).collect();
         pairs.sort();
-        if !each && self.keep.contains(&self.id(kind, &column, "", "")) {
+        if !each && self.refused(&self.id(kind, &column, "", "")) {
             return;
         }
-        pairs.retain(|(f, to)| !each || !self.keep.contains(&self.id(kind, &column, f, to)));
+        pairs.retain(|(f, to)| !each || !self.refused(&self.id(kind, &column, f, to)));
         if pairs.is_empty() {
             return;
         }
@@ -809,7 +829,7 @@ impl Cleaner<'_> {
                     .filter(|&&r| !cell_text(&t.rows[r], from).is_empty())
                     .count();
                 let id = self.id("misplaced", &names[from], "", &names[to]);
-                if split.len() < 3 || split.len() * 10 < used * 6 || self.keep.contains(&id) {
+                if split.len() < 3 || split.len() * 10 < used * 6 || self.refused(&id) {
                     continue;
                 }
                 let (r, rest, last) = &split[0];
@@ -1463,7 +1483,7 @@ impl Cleaner<'_> {
                     &e.values[col][from as usize],
                     &e.values[col][best.to as usize],
                 );
-                if self.keep.contains(&id) {
+                if self.refused(&id) {
                     continue;
                 }
                 t.rows[row][col] = Cell::str(e.values[col][best.to as usize].clone());
@@ -1511,6 +1531,20 @@ impl Cleaner<'_> {
         Vec::new()
     }
 
+    /// The model's own replacements. They need no approval: they are its decisions.
+    fn merges(&mut self, t: &mut Table, decisions: &Decisions) {
+        let approved = self.approved.take();
+        for m in &decisions.merges {
+            if let Some(c) = t.col(&m.column) {
+                let map = HashMap::from([(m.from.clone(), m.to.clone())]);
+                let mut values = Values::of(t, c);
+                self.replace(&mut values, &map, ("synonym", "model", true), &|_, _| m.reason.clone());
+                apply(t, c, &values.map);
+            }
+        }
+        self.approved = approved;
+    }
+
     fn duplicates(&mut self, t: &mut Table) {
         let id = self.id("duplicate", "", "", "");
         let mut seen: HashSet<Vec<&str>> = HashSet::with_capacity(t.len());
@@ -1534,7 +1568,7 @@ impl Cleaner<'_> {
             );
             return;
         }
-        if self.keep.contains(&id) {
+        if self.refused(&id) {
             return;
         }
         let mut flags = repeated.into_iter();
@@ -1584,28 +1618,18 @@ fn lookalikes(t: &Table) -> Vec<Lookalike> {
 
 /// Clean `t` in place. The table must have been through [`crate::data_processor::clean_in_place`] (text cells, trimmed).
 pub fn clean(t: &mut Table, table: &str, decisions: &Decisions, keep: &HashSet<String>) -> (CleaningReport, Open) {
-    let mut cl = Cleaner {
-        keep,
-        report: CleaningReport {
-            table: table.to_string(),
-            ..Default::default()
-        },
-    };
+    let mut cl = Cleaner::new(table, decisions, keep);
     if t.is_empty() {
         return (cl.report, Open::default());
     }
+    // The model's replacements name values as they stood when it looked, before or after the formats were settled.
+    cl.merges(t, decisions);
     // Columns do not affect each other here, so they are cleaned in parallel.
     let columns: Vec<usize> = (0..t.columns_raw().len()).collect();
     let source = &*t;
     let cleaned = crate::par_map(&columns, |&c| {
         let mut values = Values::of(source, c);
-        let mut cl = Cleaner {
-            keep,
-            report: CleaningReport {
-                table: table.to_string(),
-                ..Default::default()
-            },
-        };
+        let mut cl = Cleaner::new(table, decisions, keep);
         cl.whitespace(&mut values);
         cl.placeholders(&mut values);
         cl.numbers(&mut values);
@@ -1621,14 +1645,7 @@ pub fn clean(t: &mut Table, table: &str, decisions: &Decisions, keep: &HashSet<S
         apply(t, c, &map);
     }
     cl.misplaced(t);
-    for m in &decisions.merges {
-        if let Some(c) = t.col(&m.column) {
-            let map = HashMap::from([(m.from.clone(), m.to.clone())]);
-            let mut values = Values::of(t, c);
-            cl.replace(&mut values, &map, ("synonym", "model", true), &|_, _| m.reason.clone());
-            apply(t, c, &values.map);
-        }
-    }
+    cl.merges(t, decisions);
     let near_rules = cl.dependencies(t, decisions);
     cl.duplicates(t);
     let looks = lookalikes(t);

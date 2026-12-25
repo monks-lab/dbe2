@@ -37,8 +37,13 @@ export interface AppSettings {
   skipPreambleRows: boolean;
   mergeOverlappingFiles: boolean;
   repairAnomalies: boolean;
-  /** Who reviews what the cleaning rules cannot settle: a model server on this machine, Claude, or nobody. */
-  aiReview: 'local' | 'claude' | 'off';
+  /** The language model that cleans data and names tables: a downloaded one, a model server, Claude, or none. */
+  aiReview: 'models' | 'server' | 'claude' | 'off';
+  /** Ids of the chosen downloaded models; empty: the first one downloaded. */
+  aiLlm: string;
+  aiDecision: string;
+  /** What runs downloaded models: the processor (`off`), or a graphics card. */
+  aiGpu: 'off' | 'cuda' | 'vulkan';
   aiLocalUrl: string;
   /** Empty: the first model the server offers. */
   aiLocalModel: string;

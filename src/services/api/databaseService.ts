@@ -61,7 +61,7 @@ export interface ProcessingOptions {
   /** Ids of repairs the user undid: the original values stay. */
   keptOriginals?: string[];
   /** Which language model reviews what the rules cannot settle (desktop app only). */
-  aiReview?: 'local' | 'claude' | 'off';
+  aiReview?: 'models' | 'server' | 'claude' | 'off';
   /** Skip leading title/banner rows before the real CSV header row (default true). */
   skipPreambleRows?: boolean;
   /** Maximum attributes per relation examined by the 4NF MVD miner (default 24). */

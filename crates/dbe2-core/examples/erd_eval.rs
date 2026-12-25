@@ -4,12 +4,11 @@
 //!
 //! The folder holds `<name>-dirty.csv` for each design in `examples/erd-eval/designs.json`, and `<name>-clean.csv` with
 //! the true values if they are known, to count the cells the repairs got right and wrong. With an answers folder,
-//! `<name>.json` there is a language model's answer to the review question, which is written to `<name>.prompt.txt`.
+//! `<name>.json` there is what the cleaning agent decided, written by `src-tauri/examples/agent_eval.rs`.
 use dbe2_core::cleaning::Decisions;
 use dbe2_core::csv::parse_streaming;
 use dbe2_core::data_processor::clean_in_place;
-use dbe2_core::pipeline::{process, review_requests, InputFile};
-use dbe2_core::review::{accept, schema, SYSTEM};
+use dbe2_core::pipeline::{process, InputFile};
 use dbe2_core::table::Table;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -55,7 +54,7 @@ fn canonical(s: &str) -> String {
 }
 
 /// Compare the cells with the true ones, before and after the repairs.
-fn check_cells(dirty: &[u8], clean: &[u8], decisions: &Decisions) {
+fn check_cells(name: &str, dirty: &[u8], clean: &[u8], decisions: &Decisions) {
     let read = |b: &[u8]| {
         let mut t = parse_streaming(&String::from_utf8_lossy(b), usize::MAX, None).0;
         clean_in_place(&mut t);
@@ -63,12 +62,12 @@ fn check_cells(dirty: &[u8], clean: &[u8], decisions: &Decisions) {
     };
     let (before, truth) = (read(dirty), read(clean));
     let mut after = read(dirty);
-    dbe2_core::cleaning::clean(&mut after, "t", decisions, &Default::default());
+    dbe2_core::cleaning::clean(&mut after, name, decisions, &Default::default());
     if before.len() != truth.len() || after.len() != truth.len() {
         println!("  rows differ from the true file, so cells were not compared");
         return;
     }
-    for (c, name) in before.columns_raw().iter().enumerate() {
+    for (c, column) in before.columns_raw().iter().enumerate() {
         let text = |t: &Table, r: usize| canonical(t.rows[r].get(c).and_then(|x| x.as_str()).unwrap_or(""));
         let (mut wrong, mut left, mut broken) = (0, 0, 0);
         let mut examples = Vec::new();
@@ -82,7 +81,7 @@ fn check_cells(dirty: &[u8], clean: &[u8], decisions: &Decisions) {
             }
         }
         if wrong + broken > 0 {
-            println!("    {name}: {wrong} wrong cells, {left} left, {broken} broken {examples:?}");
+            println!("    {column}: {wrong} wrong cells, {left} left, {broken} broken {examples:?}");
         }
     }
 }
@@ -107,20 +106,10 @@ fn main() {
             bytes: bytes.clone(),
         };
         let mut options = json!({"namingMode": "rules"});
+        // What the cleaning agent decided: `<answers>/<name>.json`, written by `src-tauri/examples/agent_eval.rs`.
         if let Some(answers) = args.get(1) {
-            // Of several tables in one file, only the main one is reviewed here.
-            for r in review_requests(vec![file()], &ops, &options, &|| false)
-                .into_iter()
-                .take(1)
-            {
-                let text = format!("{SYSTEM}\n\n{}\n\nJSON schema: {}", r.prompt, schema());
-                std::fs::write(format!("{answers}/{name}.prompt.txt"), text).unwrap();
-                if let Ok(answer) = std::fs::read_to_string(format!("{answers}/{name}.json")) {
-                    match accept(&r, &answer) {
-                        Ok(d) => options["reviewDecisions"] = json!({ r.table: d }),
-                        Err(e) => println!("answer not used: {e}"),
-                    }
-                }
+            if let Ok(text) = std::fs::read_to_string(format!("{answers}/{name}.json")) {
+                options["reviewDecisions"] = json!({ name: serde_json::from_str::<Value>(&text).unwrap() });
             }
         }
         let decisions = options["reviewDecisions"][name].clone();
@@ -208,7 +197,12 @@ fn main() {
             }
         }
         if let Ok(truth) = std::fs::read(format!("{folder}/{name}-clean.csv")) {
-            check_cells(&bytes, &truth, &serde_json::from_value(decisions).unwrap_or_default());
+            check_cells(
+                name,
+                &bytes,
+                &truth,
+                &serde_json::from_value(decisions).unwrap_or_default(),
+            );
         }
         println!();
     }

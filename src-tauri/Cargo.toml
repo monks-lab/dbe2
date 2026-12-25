@@ -1,6 +1,6 @@
 [package]
 name = "dbe2"
-version = "11.0.1"
+version = "12.0.0"
 description = "DBE₂ — turn raw CSVs into normalized database schemas"
 authors = ["Miskatul Anwar <miskatul.anwar.csecu@gmail.com>"]
 license = "MIT"
@@ -34,7 +34,7 @@ tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 # Native on-device models in pure Rust on multi-threaded CPU (Candle): sentence embeddings for the NL workflow builder
-# on desktop and Android (src/embed_model.rs), and desktop-only relation naming (src/naming_llm.rs).
+# on desktop and Android (src/embed_model.rs).
 candle-core = "0.11"
 candle-nn = "0.11"
 candle-transformers = "0.11"
@@ -49,9 +49,19 @@ tokio = { version = "1", features = ["fs", "macros", "net", "rt", "sync", "time"
 tauri-plugin-window-state = "2"
 # A second launch hands its files to the running window.
 tauri-plugin-single-instance = "2"
-# AI review of messy data (src/review.rs): Claude through the official SDK, or a model server on this machine.
+# The cleaning agent (src/agent.rs): Claude through the official SDK, or a model on this machine.
 anthropic = "0.5"
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls", "stream"] }
+# Downloaded models (src/models): checksums, unpacking the engine, the Hugging Face token in the system's credential
+# store, a random key for the local server, and finding a graphics card through the driver installed on this computer.
+sha2 = "0.11"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
+getrandom = "0.4"
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+libloading = "0.9"
+ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 # In-app updates from GitHub releases, and the restart after installing one.
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
@@ -59,3 +69,8 @@ tauri-plugin-process = "2"
 # Windows: read the OS build, to use Mica on Windows 11 only.
 [target.'cfg(windows)'.dependencies]
 windows-version = "0.1"
+# Ends the model engine with the app, even if the app crashes.
+win32job = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

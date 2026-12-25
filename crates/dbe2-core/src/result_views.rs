@@ -228,10 +228,13 @@ pub fn extract_result_views(results: &Value) -> Value {
 
     let erd_relations: Vec<Value> = if let Some(arr) = non_empty_array(results.get("relations")) {
         arr.clone()
-    } else if !relations_bcnf.is_empty() {
-        relations_bcnf.clone()
     } else {
-        relation_data.clone()
+        // The furthest normal form the run reached: a diagram of first-normal-form tables is still a diagram.
+        [&relations_bcnf, &relation_data, &relations_2nf, &relations_1nf]
+            .into_iter()
+            .find(|r| !r.is_empty())
+            .cloned()
+            .unwrap_or_default()
     };
 
     let erd_content = results
@@ -440,6 +443,19 @@ mod tests {
         assert_eq!(views["fdData"][0]["table"], json!("orders"));
         assert_eq!(views["keyData"]["candidateKeys"], json!([["id"]]));
         assert_eq!(views["sqlFile"]["content"], json!("CREATE TABLE orders (id INT);"));
+    }
+
+    #[test]
+    fn the_diagram_shows_the_furthest_normal_form_reached() {
+        let drawn = |v: Value| extract_result_views(&v)["erdRelations"][0]["name"].clone();
+        assert_eq!(
+            drawn(json!({"relations": [], "relations1NF": [{"name": "one"}]})),
+            json!("one")
+        );
+        let two = json!({"relations1NF": [{"name": "one"}], "relations2NF": [{"name": "two"}]});
+        assert_eq!(drawn(two), json!("two"));
+        let three = json!({"relations": [{"name": "three"}], "relations2NF": [{"name": "two"}]});
+        assert_eq!(drawn(three), json!("three"));
     }
 
     #[test]

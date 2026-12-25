@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Bot, Eye, Link2Off, RotateCcw, Sparkles, Wrench } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useCleaningBlocked } from '../../hooks/useModels';
 import type { CleaningRepair, DataCleaning } from '../../types';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
@@ -28,24 +29,64 @@ function RepairText({ r }: { r: CleaningRepair }) {
 }
 
 function reviewText(review: DataCleaning['review']): string | null {
-  if (!review) return null;
-  if (!review.connected) {
-    return review.provider === 'claude'
-      ? `The AI review did not run, so only the rules cleaned this data. ${review.error ?? ''}`
-      : 'The AI review did not run because no local model server was found, so only the rules cleaned this data. Start Ollama or LM Studio, or choose Claude in Settings.';
-  }
-  const done = `Reviewed by ${review.model} (${review.tables} of ${plural(review.asked, 'table')}).`;
+  if (!review?.connected) return null;
+  const rated = review.rated ? ` The decision model rated ${plural(review.rated, 'question')} first.` : '';
+  const done = `Cleaned by ${review.model} (${review.tables} of ${plural(review.asked, 'table')}).${rated}`;
   return review.error ? `${done} ${review.error}` : done;
+}
+
+/** What the agent did, step by step. */
+function AgentLog({ log }: { log: NonNullable<NonNullable<DataCleaning['review']>['log']> }) {
+  return (
+    <details className="rounded-lg border border-gray-200 px-3 py-2">
+      <summary className="cursor-pointer font-medium text-gray-900">What the agent did</summary>
+      {log.map(t => (
+        <div key={t.table} className="mt-2">
+          <p className="font-mono font-semibold">{t.table}</p>
+          <ol className="mt-1 space-y-0.5">
+            {t.steps.map((s, i) => (
+              <li key={i} className={s.ok ? '' : 'text-gray-600'}>
+                {s.ok ? '' : 'Refused by the engine: '}
+                {s.text}
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+interface Props {
+  cleaning?: DataCleaning | null;
+  onKeepOriginals?: (ids: string[]) => void;
+  /** Opens the AI model settings. */
+  onGetModel?: () => void;
 }
 
 /**
  * Everything the cleaning step changed, left open or ignored. A repair that is wrong can be ticked, and the pipeline
  * runs again with the original values.
  */
-export function DataCleaningSection({ cleaning, onKeepOriginals }: { cleaning?: DataCleaning | null; onKeepOriginals?: (ids: string[]) => void }) {
+export function DataCleaningSection({ cleaning, onKeepOriginals, onGetModel }: Props) {
+  const blocked = useCleaningBlocked();
   const [ticked, setTicked] = useState<string[]>([]);
   const tables = cleaning?.tables ?? [];
   const review = reviewText(cleaning?.review);
+  // Grayed out: nothing was cleaned, because no language model was there to do it.
+  const why = cleaning?.review && !cleaning.review.connected ? (cleaning.review.error ?? 'no language model is available') : blocked;
+  if (why && !tables.length) {
+    return (
+      <section aria-labelledby="data-cleaning-title" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-dashed border-gray-300 bg-gray-50 px-5 py-3" data-disabled>
+        <Sparkles className="size-4 text-gray-400" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <h3 id="data-cleaning-title" className="text-sm font-semibold text-gray-500">Data cleaning</h3>
+          <p className="text-sm text-gray-600 [overflow-wrap:anywhere]">Not done: {why}. The data was used as it is.</p>
+        </div>
+        {onGetModel && <Button size="sm" onClick={onGetModel}>Get a model</Button>}
+      </section>
+    );
+  }
   if (!cleaning || (!tables.length && !review)) return null;
   const toggle = (id: string) => setTicked(t => (t.includes(id) ? t.filter(x => x !== id) : [...t, id]));
 
@@ -62,6 +103,7 @@ export function DataCleaningSection({ cleaning, onKeepOriginals }: { cleaning?: 
             <span>{review}</span>
           </p>
         )}
+        {!!cleaning.review?.log?.length && <AgentLog log={cleaning.review.log} />}
         {tables.map(t => (
           <div key={t.table} className="space-y-3">
             <p>

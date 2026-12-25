@@ -1,7 +1,7 @@
 //! Pipeline DAG planner (dependency closure, conflict detection, prerequisite expansion,
 //! extension checks) and mobile pipeline goal/toggle helpers.
 
-use crate::workflow::operations::{get_operation, mobile_goals, MobileGoal};
+use crate::workflow::operations::{get_operation, is_normalization_node, mobile_goals, MobileGoal};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -69,8 +69,21 @@ pub enum PlanError {
     Unknown(String),
 }
 
+/// The normal form a diagram gets when none was asked for: "draw an ER diagram" means tables and their links, not one
+/// box with every column. Someone who names a normal form, or key discovery, gets a diagram of just that.
+fn unasked_normal_form(targets: &[String], exclude: &HashSet<String>) -> Option<String> {
+    let has = |f: &dyn Fn(&str) -> bool| targets.iter().any(|t| f(t));
+    (has(&|t| t == "ERD Generator")
+        && !has(&|t| t == "Key Discovery" || is_normalization_node(t))
+        && !exclude.contains("3NF")
+        && !exclude.contains("2NF"))
+    .then(|| "3NF".to_string())
+}
+
 pub fn plan_for(targets: &[String], exclude: &HashSet<String>) -> Result<PlanResult, PlanError> {
-    let closure = dependency_closure(targets).map_err(PlanError::Unknown)?;
+    let mut wanted = targets.to_vec();
+    wanted.extend(unasked_normal_form(targets, exclude));
+    let closure = dependency_closure(&wanted).map_err(PlanError::Unknown)?;
     let conflicts: Vec<String> = closure
         .iter()
         .filter(|n| exclude.contains(n.as_str()))
@@ -109,7 +122,12 @@ pub fn plan_for(targets: &[String], exclude: &HashSet<String>) -> Result<PlanRes
 }
 
 pub fn prerequisites_to_add(label: &str, placed: &[String]) -> Result<PrerequisitesResult, String> {
-    let result = plan_for(&[label.to_string()], &HashSet::new()).map_err(|e| match e {
+    // A normal form that is already there is the one the user chose.
+    let chosen = placed
+        .iter()
+        .filter(|p| is_normalization_node(p) && p.as_str() != "1NF");
+    let targets: Vec<String> = std::iter::once(label.to_string()).chain(chosen.cloned()).collect();
+    let result = plan_for(&targets, &HashSet::new()).map_err(|e| match e {
         PlanError::Conflict(c) => c.message,
         PlanError::Unknown(msg) => msg,
     })?;
@@ -197,5 +215,29 @@ pub fn toggle_step(steps: &[String], op: &str) -> ToggleResult {
             steps: ordered_ops(&combined),
             also_changed: ordered_ops(&also),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan(targets: &[&str], exclude: &[&str]) -> Vec<String> {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        plan_for(&list(targets), &list(exclude).into_iter().collect())
+            .unwrap()
+            .plan
+    }
+
+    #[test]
+    fn a_diagram_is_drawn_from_normalized_tables_unless_asked_otherwise() {
+        let has = |p: &[String], op: &str| p.iter().any(|x| x == op);
+        assert!(has(&plan(&["ERD Generator"], &[]), "3NF"));
+        assert!(!has(&plan(&["ERD Generator", "2NF"], &[]), "3NF"));
+        assert!(!has(&plan(&["ERD Generator", "Key Discovery"], &[]), "2NF"));
+        assert!(!has(&plan(&["ERD Generator"], &["3NF"]), "3NF"));
+        let placed = plan(&["2NF"], &[]);
+        let add = prerequisites_to_add("ERD Generator", &placed).unwrap().add;
+        assert_eq!(add, ["Key Discovery", "ERD Generator"]);
     }
 }

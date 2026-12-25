@@ -8,8 +8,8 @@
 //!   `engine_upload`   one file's bytes (binary IPC body, or base64 text on Android; name in the `x-file-name`
 //!                     header, run in `x-run-id`);
 //!   `engine_prepare`  parse and analyse the uploads on a background thread, streaming progress;
-//!   `engine_review`   before that, when AI review is on: ask a language model what the cleaning rules cannot settle;
-//!   `engine_finish`   apply relation names from the on-device model and build every output;
+//!   `engine_review`   before that: the cleaning agent works on the tables (`agent.rs`, with the models of `models/`);
+//!   `engine_finish`   apply relation names from the language model and build every output;
 //!   `engine_cancel`   stop a running `engine_prepare`.
 //! `nl_resolve` turns a workflow-builder sentence into a plan in the backend (native MiniLM, desktop and Android);
 //! `nl_warm` loads the model ahead of the first request.
@@ -21,14 +21,15 @@
 //! reach the UI through `take_opened_paths` and `read_opened_file`. Only paths the OS handed over can be read: the app
 //! gets no general permission to read the disk.
 
+#[cfg(desktop)]
+pub mod agent;
 mod embed_model;
 mod export;
 mod files;
-mod naming_llm;
+#[cfg(desktop)]
+pub mod models;
 mod nl;
 mod resources;
-#[cfg(desktop)]
-mod review;
 mod shell;
 
 use base64::Engine as _;
@@ -207,18 +208,22 @@ async fn engine_upload_path(
     Ok(id)
 }
 
-/// Asks the language model chosen in Settings about a run's uploads (which stay uploaded for `engine_prepare`).
-/// Returns `{decisions, status}`, or null when the rules leave nothing to ask.
+/// Lets the cleaning agent work on a run's uploads (which stay uploaded for `engine_prepare`).
+/// Returns `{decisions, status}`, or null when there is nothing to clean or judge.
 #[cfg(desktop)]
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn engine_review(
+    app: tauri::AppHandle,
     run_id: String,
     uploads: Vec<u64>,
     operations: Vec<String>,
     options: Value,
     on_progress: Channel<Progress>,
     engine: State<'_, Engine>,
+    models: State<'_, models::Models>,
 ) -> Result<Value, String> {
+    let root = models::root(&app)?;
     let files: Vec<InputFile> = {
         let store = engine.uploads.lock().map_err(|e| e.to_string())?;
         uploads
@@ -247,31 +252,50 @@ async fn engine_review(
     };
     report("Looking for anomalies…".into());
     let (opts, stop) = (options.clone(), flag.clone());
-    let questions = tauri::async_runtime::spawn_blocking(move || {
-        dbe2_core::pipeline::review_requests(files, &operations, &opts, &|| stop.load(Ordering::Relaxed))
+    let benches = tauri::async_runtime::spawn_blocking(move || {
+        dbe2_core::pipeline::benches(files, &operations, &opts, &|| stop.load(Ordering::Relaxed))
     })
     .await
     .map_err(|e| e.to_string());
-    let result = match questions {
-        Ok(q) if q.is_empty() => Ok(Value::Null),
-        Ok(q) => {
-            let total = q.len();
-            Ok(review::run(&q, &options, &flag, &|i, table| {
-                report(format!("AI review of {table} ({}/{total})…", i + 1));
-            })
-            .await)
-        }
+    let host = agent::Host {
+        root: &root,
+        servers: &models.servers,
+    };
+    let result = match benches {
+        Ok(b) if b.is_empty() => Ok(Value::Null),
+        Ok(b) => Ok(agent::run(b, &options, &host, &flag, &report).await),
         Err(e) => Err(e),
     };
     engine.cancels.lock().map_err(|e| e.to_string())?.remove(&run_id);
     result
 }
 
-/// Phones clean with the rules only.
+/// Phones run no language model, so nothing is cleaned.
 #[cfg(mobile)]
 #[tauri::command]
 async fn engine_review() -> Result<Value, String> {
-    Ok(Value::Null)
+    Ok(
+        json!({"decisions": {}, "status": {"provider": "off", "connected": false, "tables": 0, "asked": 0,
+        "error": "phones cannot run a language model"}}),
+    )
+}
+
+/// Whether a language model is available for these options, without loading one.
+#[cfg(desktop)]
+#[tauri::command]
+async fn ai_status(app: tauri::AppHandle, options: Value, models: State<'_, models::Models>) -> Result<Value, String> {
+    let root = models::root(&app)?;
+    let host = agent::Host {
+        root: &root,
+        servers: &models.servers,
+    };
+    Ok(agent::status(&options, &host).await)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+async fn ai_status() -> Result<Value, String> {
+    Ok(json!({"available": false, "provider": "off", "reason": "phones cannot run a language model"}))
 }
 
 #[tauri::command]
@@ -310,26 +334,32 @@ async fn engine_prepare(
     result
 }
 
+#[cfg(desktop)]
 #[derive(serde::Deserialize)]
 struct NativeNamingItem {
     key: String,
     columns: Vec<String>,
 }
 
+#[cfg(desktop)]
 #[derive(Clone, serde::Serialize)]
 struct NativeNamingProgress {
     done: usize,
     total: usize,
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn engine_name_relations(
     app: tauri::AppHandle,
     run_id: String,
     items: Vec<NativeNamingItem>,
+    options: Value,
     on_progress: Channel<NativeNamingProgress>,
     engine: State<'_, Engine>,
+    models: State<'_, models::Models>,
 ) -> Result<HashMap<String, String>, String> {
+    let root = models::root(&app)?;
     let flag = Arc::new(AtomicBool::new(false));
     engine
         .cancels
@@ -337,16 +367,22 @@ async fn engine_name_relations(
         .map_err(|e| e.to_string())?
         .insert(run_id.clone(), flag.clone());
     let pairs: Vec<(String, Vec<String>)> = items.into_iter().map(|i| (i.key, i.columns)).collect();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let progress = |done: usize, total: usize| {
-            let _ = on_progress.send(NativeNamingProgress { done, total });
-        };
-        naming_llm::name_relations(&app, &pairs, &flag, &progress)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let host = agent::Host {
+        root: &root,
+        servers: &models.servers,
+    };
+    let progress = |done: usize, total: usize| {
+        let _ = on_progress.send(NativeNamingProgress { done, total });
+    };
+    let result = agent::name_relations(&pairs, &options, &host, &flag, &progress).await;
     engine.cancels.lock().map_err(|e| e.to_string())?.remove(&run_id);
     result
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+async fn engine_name_relations() -> Result<HashMap<String, String>, String> {
+    Err("phones cannot run a language model".into())
 }
 
 /// Resolves a natural-language request to a plan (keywords, native MiniLM embeddings, scoring, planning).
@@ -441,6 +477,7 @@ pub fn run() {
     // The window opens where and how it was left (the config's `maximized` applies to the first launch only).
     #[cfg(desktop)]
     let builder = builder
+        .manage(models::Models::default())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         // In-app updates (checked from the page; see src/services/updater.ts) and the restart that applies one.
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -468,6 +505,23 @@ pub fn run() {
             engine_prepare,
             engine_review,
             engine_name_relations,
+            ai_status,
+            #[cfg(desktop)]
+            models::models_status,
+            #[cfg(desktop)]
+            models::models_search,
+            #[cfg(desktop)]
+            models::models_files,
+            #[cfg(desktop)]
+            models::models_download,
+            #[cfg(desktop)]
+            models::models_install_engine,
+            #[cfg(desktop)]
+            models::models_cancel,
+            #[cfg(desktop)]
+            models::models_delete,
+            #[cfg(desktop)]
+            models::models_set_token,
             nl_resolve,
             nl_warm,
             engine_finish,
@@ -484,6 +538,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::Exit = _event {
+                _app.state::<models::Models>().servers.stop_now();
+            }
             // macOS hands opened files to the running app as an event, not as arguments.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = _event {

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/dbe2-core", "crates/dbe2-wasm", "src-tauri"]
 
 [workspace.package]
-version = "11.0.1"
+version = "12.0.0"
 authors = ["Miskatul Anwar <miskatul.anwar.csecu@gmail.com>"]
 license = "MIT"
 repository = "https://github.com/monks-lab/dbe2"

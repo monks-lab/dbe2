@@ -4,11 +4,25 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { DataCleaningSection } from './DataCleaningSection';
 import type { DataCleaning } from '../../types';
 
-afterEach(cleanup);
+let blocked: string | null = null;
+vi.mock('../../hooks/useModels', () => ({ useCleaningBlocked: () => blocked }));
+
+afterEach(() => {
+  cleanup();
+  blocked = null;
+});
 
 const cleaning: DataCleaning = {
   keptOriginals: ['old'],
-  review: { provider: 'local', model: null, connected: false, tables: 0, asked: 1, error: 'no server' },
+  review: {
+    provider: 'models',
+    model: 'Qwen',
+    connected: true,
+    tables: 1,
+    asked: 1,
+    log: [{ table: 'orders', steps: [{ tool: 'replace_value', text: 'Set Paris', ok: false }] }],
+    error: null,
+  },
   tables: [
     {
       table: 'orders',
@@ -22,9 +36,9 @@ const cleaning: DataCleaning = {
 };
 
 describe('DataCleaningSection', () => {
-  it('shows repairs, open issues, ignored coincidences and why the AI review did not run', () => {
+  it('shows repairs, open issues, ignored coincidences and what the agent did', () => {
     render(<DataCleaningSection cleaning={cleaning} />);
-    for (const text of [/Dhka/, /far off/, /price → product/, /no local model server/]) expect(screen.getByText(text)).toBeTruthy();
+    for (const text of [/Dhka/, /far off/, /price → product/, /Cleaned by Qwen/, /Refused by the engine/]) expect(screen.getByText(text)).toBeTruthy();
     expect(screen.queryByRole('checkbox')).toBeNull();
   });
 
@@ -36,7 +50,18 @@ describe('DataCleaningSection', () => {
     expect(undo).toHaveBeenCalledWith(['old', 'a']);
   });
 
+  it('is grayed out with the reason and a way to get a model when none was available', () => {
+    const get = vi.fn();
+    const review = { provider: 'models', model: null, connected: false, tables: 0, asked: 1, error: 'no language model is downloaded' };
+    const { container } = render(<DataCleaningSection cleaning={{ tables: [], review }} onGetModel={get} />);
+    expect(container.querySelector('[data-disabled]')?.textContent).toMatch(/Not done: no language model is downloaded/);
+    fireEvent.click(screen.getByRole('button', { name: 'Get a model' }));
+    expect(get).toHaveBeenCalled();
+  });
+
   it('shows nothing when there was nothing to clean', () => {
     expect(render(<DataCleaningSection cleaning={null} />).container.innerHTML).toBe('');
+    blocked = 'no language model is downloaded';
+    expect(render(<DataCleaningSection cleaning={null} />).container.textContent).toMatch(/Not done/);
   });
 });

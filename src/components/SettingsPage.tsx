@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowLeft,
+  Bot,
+  Compass,
   Cpu,
   Database,
   Download,
@@ -20,11 +22,12 @@ import {
   Upload,
 } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/button';
-import { isTauriMobile } from '../utils/platform';
 import { Input, NumberField } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SimpleSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { useCleaningBlocked } from '../hooks/useModels';
+import { ModelsPanel } from './settings/ModelsPanel';
 import { useAppSettings } from '../hooks/useAppSettings';
 import {
   exportSettingsJson,
@@ -45,6 +48,7 @@ type CategoryId =
   | 'appearance'
   | 'erd'
   | 'ingestion'
+  | 'ai'
   | 'analysis'
   | 'normalization'
   | 'sql'
@@ -75,7 +79,13 @@ const CATEGORIES: CategoryMeta[] = [
     id: 'ingestion',
     label: 'Data Ingestion & Cleaning',
     icon: FileSpreadsheet,
-    keywords: 'clean cleaning anomalies typo missing ai llm ollama claude review csv spreadsheet header preamble banner skip merge overlapping files import header detection spreadsheets multi-file merging',
+    keywords: 'clean cleaning anomalies typo missing csv spreadsheet header preamble banner skip merge overlapping files import header detection spreadsheets multi-file merging',
+  },
+  {
+    id: 'ai',
+    label: 'AI Models & GPU',
+    icon: Bot,
+    keywords: 'ai llm language decision model models hugging face huggingface token download gguf gpu cuda vulkan nvidia graphics card ollama lm studio claude agent',
   },
   {
     id: 'analysis',
@@ -112,15 +122,21 @@ const CATEGORIES: CategoryMeta[] = [
 interface SettingRowProps {
   id: string;
   label: string;
+  note?: string;
+  /** The setting has no effect right now; `note` says why. */
+  dimmed?: boolean;
   control: React.ReactNode;
 }
 
-function SettingRow({ id, label, control }: SettingRowProps) {
+function SettingRow({ id, label, note, dimmed, control }: SettingRowProps) {
   return (
     <div className="flex flex-col justify-between gap-3 py-3 sm:flex-row sm:items-center">
-      <label htmlFor={id} className="min-w-0 pr-2 text-sm font-medium text-gray-900">
-        {label}
-      </label>
+      <div className="min-w-0 pr-2">
+        <label htmlFor={id} className={`text-sm font-medium ${dimmed ? 'text-gray-500' : 'text-gray-900'}`}>
+          {label}
+        </label>
+        {note && <p className="text-xs text-gray-600">{note}</p>}
+      </div>
       <div className="shrink-0">{control}</div>
     </div>
   );
@@ -128,11 +144,16 @@ function SettingRow({ id, label, control }: SettingRowProps) {
 
 interface Props {
   onBack: () => void;
+  /** The section to open first. */
+  section?: string;
+  /** Opens the first-launch tour again. */
+  onTour?: () => void;
 }
 
-export default function SettingsPage({ onBack }: Props) {
+export default function SettingsPage({ onBack, section, onTour }: Props) {
   const { settings, activePreset, update, applyPreset, reset } = useAppSettings();
-  const [activeCategory, setActiveCategory] = useState<CategoryId>('appearance');
+  const [activeCategory, setActiveCategory] = useState<CategoryId>(() => CATEGORIES.find(c => c.id === section)?.id ?? 'appearance');
+  const cleaningBlocked = useCleaningBlocked();
   const [search, setSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -372,94 +393,23 @@ export default function SettingsPage({ onBack }: Props) {
             />
             <SettingRow
               id="set-repair-anomalies"
-              label="Repair typos, gaps and mixed formats"
+              label="Clean data with the language model"
+              note={cleaningBlocked ? `Off: ${cleaningBlocked}.` : 'Repairs typos, gaps and mixed formats. The engine checks each repair.'}
+              dimmed={!!cleaningBlocked}
               control={
                 <Switch
                   id="set-repair-anomalies"
-                  checked={settings.repairAnomalies}
+                  disabled={!!cleaningBlocked}
+                  checked={settings.repairAnomalies && !cleaningBlocked}
                   onCheckedChange={v => update({ repairAnomalies: v })}
                 />
               }
             />
-            {settings.repairAnomalies && !isTauriMobile() && (
-              <>
-            <SettingRow
-              id="set-ai-review"
-              label="AI review of what the rules cannot settle"
-              control={
-                <SimpleSelect
-                  id="set-ai-review"
-                  value={settings.aiReview}
-                  onValueChange={v => update({ aiReview: v as 'local' | 'claude' | 'off' })}
-                  options={[
-                    { value: 'local', label: 'Local model (Ollama, LM Studio)' },
-                    { value: 'claude', label: 'Claude (sends table samples)' },
-                    { value: 'off', label: 'Off' },
-                  ]}
-                />
-              }
-            />
-            {settings.aiReview === 'local' && (
-              <>
-            <SettingRow
-              id="set-ai-url"
-              label="Model server address"
-              control={
-                <Input
-                  key={settings.aiLocalUrl}
-                  id="set-ai-url"
-                  className="w-64 max-w-full"
-                  spellCheck={false}
-                  defaultValue={settings.aiLocalUrl}
-                  placeholder="http://127.0.0.1:11434"
-                  onBlur={e => e.target.value !== settings.aiLocalUrl && update({ aiLocalUrl: e.target.value })}
-                />
-              }
-            />
-            <SettingRow
-              id="set-ai-local-model"
-              label="Model name"
-              control={
-                <Input
-                  key={settings.aiLocalModel}
-                  id="set-ai-local-model"
-                  className="w-64 max-w-full"
-                  spellCheck={false}
-                  defaultValue={settings.aiLocalModel}
-                  placeholder="First installed model"
-                  onBlur={e => e.target.value !== settings.aiLocalModel && update({ aiLocalModel: e.target.value })}
-                />
-              }
-            />
-              </>
-            )}
-            {settings.aiReview === 'claude' && (
-              <>
-            <SettingRow
-              id="set-ai-claude-model"
-              label="Claude model"
-              control={
-                <Input
-                  key={settings.aiClaudeModel}
-                  id="set-ai-claude-model"
-                  className="w-64 max-w-full"
-                  spellCheck={false}
-                  defaultValue={settings.aiClaudeModel}
-                  placeholder="claude-opus-5-6"
-                  onBlur={e => e.target.value !== settings.aiClaudeModel && update({ aiClaudeModel: e.target.value })}
-                />
-              }
-            />
-                <p className="py-3 text-sm text-gray-700">
-                  Sends column names, example values and suspicious values to the Claude API. Sign in with <code>ant auth login</code>, or set{' '}
-                  <code>ANTHROPIC_API_KEY</code>, then restart the app.
-                </p>
-              </>
-            )}
-              </>
-            )}
           </div>
         );
+
+      case 'ai':
+        return <ModelsPanel settings={settings} update={update} />;
 
       case 'analysis':
         return (
@@ -597,8 +547,8 @@ export default function SettingsPage({ onBack }: Props) {
                   value={settings.namingMode}
                   onValueChange={v => update({ namingMode: v as 'model' | 'rules' })}
                   options={[
-                    { value: 'model', label: 'On-device AI model' },
-                    { value: 'rules', label: 'Instant key rules' },
+                    { value: 'model', label: 'Language model' },
+                    { value: 'rules', label: 'From the key columns' },
                   ]}
                 />
               }
@@ -800,6 +750,7 @@ export default function SettingsPage({ onBack }: Props) {
               aria-label="Import settings JSON"
               onChange={e => void handleImport(e.target.files?.[0])}
             />
+            {onTour && <IconButton label="Take the tour" icon={<Compass />} onClick={onTour} />}
             <IconButton label="Import settings from a JSON file" icon={<Upload />} onClick={() => fileInputRef.current?.click()} />
             <IconButton label="Export settings to a JSON file" icon={<Download />} onClick={handleExport} />
             <IconButton label="Reset all settings to defaults" icon={<RotateCcw />} onClick={handleReset} />

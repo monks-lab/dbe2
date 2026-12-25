@@ -78,6 +78,7 @@ const overflowProbe = () => {
     for (const [W, H] of SIZES) {
       for (const [runName, files] of RUNS) {
         const page = await browser.newPage({ viewport: { width: W, height: H } });
+        await page.addInitScript(() => localStorage.setItem('dbe2.walkthrough', 'done')); // the first-launch tour
         const errors = [];
         page.on('pageerror', e => errors.push(e.message));
         page.on('console', m => m.type() === 'error' && errors.push(m.text()));
@@ -87,7 +88,9 @@ const overflowProbe = () => {
           views++;
           await page.evaluate(src => { if (!window.axe) (0, eval)(src); }, axeSrc);
           const ax = await page.evaluate(() => axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21aa', 'best-practice'] }));
-          for (const v of ax.violations) findings.push(`${tag} / ${view}: axe ${v.id} x${v.nodes.length}`);
+          // An open dialog makes the page behind it inert, and axe then misses that page's landmark and heading.
+          const behind = view.includes('dialog') ? ['landmark-one-main', 'page-has-heading-one'] : [];
+          for (const v of ax.violations.filter(v => !behind.includes(v.id))) findings.push(`${tag} / ${view}: axe ${v.id} x${v.nodes.length}`);
           for (const o of await page.evaluate(overflowProbe)) findings.push(`${tag} / ${view}: ${o}`);
         };
         await page.goto(URL);

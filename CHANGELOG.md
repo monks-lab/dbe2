@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [12.0.0] - 2026-12-26
+
+AI models are no longer packed into the app: you choose and download them. A language model now does the cleaning, checked
+by the algorithms.
+
+### Added
+
+- **AI models from Hugging Face** (desktop): download a language model and a decision model in Settings, *AI Models & GPU*.
+  Suggested models are one click; any other GGUF model can be searched for. Downloads continue after a break and are
+  checked. A Hugging Face token is optional.
+- **Cleaning agent**: a language model now does the cleaning. It looks at the table with tools, decides on each suggested
+  repair and proposes its own; the engine checks every step. Results show what it did.
+- **Decision model**: rates every suggested repair and unclear column rule before the language model starts. A repair the
+  language model rejects is still made if the decision model and the algorithms support it.
+- **Graphics card**: when a dedicated card is found, models can run on it with CUDA or Vulkan.
+- **Run status**: what a run is doing, for how long, and a *Stop* button.
+- **Tour** on the first launch, with the setup on the way. It can be opened again from Settings.
+
+### Changed
+
+- **Without a language model, data is not cleaned**, and the cleaning parts are grayed out with the reason. Before, fixed
+  rules changed the data on their own. The browser version and phones have no language model.
+- **An ER diagram is drawn from normalized tables** (3NF) unless you ask for another normal form. Asking only for a diagram
+  used to give one box with every column.
+- *Run* with files but an empty canvas runs the full pipeline.
+- No language model is bundled any more, so the installer is about 270 MB smaller.
+- The search for column rules uses all processor cores: 4.6 times faster on 10,000 rows with 111 columns. The same search
+  on 100,000 rows used to be cut off after 30 seconds and now completes in 12.
+
+### Fixed
+
+- The ER diagram page said "No entities to display" after a run without 3NF. It now shows the tables the run made.
+- Tables are no longer called `relation_1` when no model suggests a name; they are named from their key columns.
+- An AI review that could not run was easy to miss. The reason is now shown where the cleaning result would be.
+
 ## [11.0.1] - 2026-12-24
 
 ### Fixed

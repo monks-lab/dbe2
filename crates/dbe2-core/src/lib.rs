@@ -78,6 +78,7 @@ mod memory_tests {
     }
 }
 
+pub mod agent;
 pub mod analysis;
 pub mod api;
 pub mod cleaning;

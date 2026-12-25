@@ -948,6 +948,15 @@ code, pre, kbd, samp, .font-mono, pre *, code * {
   box-shadow: 0 16px 40px -12px rgba(var(--nf-shadow), 0.3);
 }
 
+/* The first-launch tour: one size for every step, so the buttons stay where they are. */
+.nf-modal:has(.nf-walkthrough) {
+  width: min(600px, 100%);
+}
+.nf-walkthrough-body {
+  height: min(24rem, 60dvh);
+  overflow-y: auto;
+}
+
 /* ---- Native window material (desktop app: Mica on Windows 11, vibrancy on macOS) ----------------------------------
    The native side announces it (src/services/shellInfo.ts sets data-material on <html>). Only the tab strip lets the
    material through; every page below it stays opaque, so text contrast is unchanged. Browsers, Windows 10, Linux and

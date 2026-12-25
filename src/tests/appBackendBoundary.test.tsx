@@ -5,8 +5,8 @@
  * stand in for the backend). Any direct `engine()` call from the interface throws, as it would in the app, and the
  * workspace's error boundary would show it.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createElement } from 'react';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import * as wasm from '../engine/pkg/dbe2_wasm.js';
@@ -17,14 +17,20 @@ function backend<T>(method: string, args: unknown[]): T {
   return r.ok as T;
 }
 
+// The whole app is loaded here while other test files keep every core busy: wait for things, with room.
+configure({ asyncUtilTimeout: 20_000 });
+vi.setConfig({ testTimeout: 60_000 });
+
 const THRESHOLDS = { accept: 0.4, margin: 0.02, floor: 0.3 };
 const calls: string[] = [];
 /** The backend's uploads; Tauri sends the file name in a header the mock does not see, so tests name them in order. */
 const uploads: Array<{ name: string; bytes: Uint8Array }> = [];
 let uploadNames: string[] = [];
-/** What the backend's AI review answers; an error stands for a crashed review. */
+/** What the backend's cleaning agent decides; an error stands for a crash. */
 let review: (() => unknown) | null = null;
 let prepared: Record<string, unknown> = {};
+/** Whether the backend has a language model. */
+let ai: { available: boolean; model?: string; reason?: string } = { available: true, model: 'test-model' };
 
 beforeAll(() => {
   (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver ??= class {
@@ -53,6 +59,7 @@ beforeAll(() => {
       uploads.push({ name: uploadNames[uploads.length] ?? `file${uploads.length}.csv`, bytes });
       return uploads.length - 1;
     }
+    if (cmd === 'ai_status') return ai;
     if (cmd === 'engine_review') return review?.() ?? null;
     if (cmd === 'engine_prepare') {
       prepared = p.options as Record<string, unknown>;
@@ -84,6 +91,7 @@ afterEach(() => {
   calls.length = 0;
   uploads.length = 0;
   review = null;
+  ai = { available: true, model: 'test-model' };
   window.history.pushState({}, '', '/');
 });
 
@@ -126,6 +134,20 @@ describe('the app reaches the engine only through the backend', () => {
     expect(calls).toContain('workflow.dispatch');
   });
 
+  it('grays out data cleaning while there is no language model, and still adds the step', async () => {
+    ai = { available: false, reason: 'no language model is downloaded' };
+    const { refreshAi } = await import('../services/ai/models');
+    const { palette } = await renderApp();
+    await act(() => refreshAi());
+    const cleaner = within(palette).getByRole('button', { name: /^Data Cleaner\. .*no language model is downloaded/ });
+    expect(cleaner.hasAttribute('data-off')).toBe(true);
+    await act(async () => {
+      fireEvent.click(cleaner);
+      await new Promise(r => setTimeout(r, 30));
+    });
+    expect(cleaner.getAttribute('data-state')).toBe('added');
+  });
+
   it('plans from a typed request and explains each added step', async () => {
     const { pane } = await renderApp();
     const input = within(pane).getByLabelText(/describe the pipeline/i);
@@ -147,22 +169,22 @@ describe('the app reaches the engine only through the backend', () => {
     for (const op of ['3NF', 'ERD Generator', 'SQL Generator', 'Report Generator']) {
       await act(async () => {
         fireEvent.click(within(palette).getByRole('button', { name: new RegExp(`^${op}\\.`) }));
-        await new Promise(r => setTimeout(r, 30));
       });
+      await waitFor(() => expect(within(palette).getByRole('button', { name: new RegExp(`^${op}\\.`) }).getAttribute('data-state')).toBe('added'));
     }
     // order_id -> customer_id -> customer_city: 3NF splits out the customer columns into a relation that can be renamed.
     const lines = ['order_id,customer_id,customer_city,total'];
     for (let i = 1; i <= 40; i++) lines.push(`${i},${(i % 5) + 1},city${(i % 5) + 1},${i * 3}`);
     const csv = lines.join('\n');
     uploadNames = ['orders.csv'];
-    const status = { provider: 'local', model: 'test-model', connected: true, tables: 1, asked: 1, error: null };
+    const status = { provider: 'models', model: 'test-model', connected: true, tables: 1, asked: 1, error: null };
     review = () => ({ decisions: {}, status });
     await act(async () => {
       fireEvent.change(within(pane).getByTestId('files-add-input'), {
         target: { files: [new File([csv], 'orders.csv', { type: 'text/csv' })] },
       });
-      await new Promise(r => setTimeout(r, 20));
     });
+    await within(pane).findByText('orders.csv');
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Run the pipeline steps on the canvas' }));
       await new Promise(r => setTimeout(r, 50));
@@ -171,10 +193,10 @@ describe('the app reaches the engine only through the backend', () => {
       fireEvent.click(screen.getByRole('button', { name: 'View results' }));
       await new Promise(r => setTimeout(r, 50));
     });
-    await waitFor(() => expect(calls).toContain('result.views'), { timeout: 10000 });
-    // The AI review ran first; its answers reach the analysis and its outcome reaches the page.
+    await waitFor(() => expect(calls).toContain('result.views'));
+    // The cleaning agent worked first; its decisions reach the analysis and its outcome reaches the page.
     expect(prepared).toMatchObject({ reviewDecisions: {}, reviewStatus: status });
-    expect(await screen.findByText(/Reviewed by test-model/)).toBeTruthy();
+    expect(await screen.findByText(/Cleaned by test-model/)).toBeTruthy();
     const open = async (name: RegExp) => {
       await act(async () => {
         fireEvent.click(await screen.findByRole('button', { name }));
@@ -213,7 +235,7 @@ describe('the app reaches the engine only through the backend', () => {
     expect(calls).toContain('naming.relationSignature');
     expect(screen.queryByText(/not used in the app/i)).toBeNull();
     expect(screen.queryByText(/Something went wrong|Error in/i)).toBeNull();
-  }, 20000);
+  });
 
   it('runs on the phone interface (Android) the same way', async () => {
     const agent = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userAgent');
@@ -249,7 +271,7 @@ describe('the app reaches the engine only through the backend', () => {
         fireEvent.click(screen.getByRole('button', { name: /^Run/ }));
         await new Promise(r => setTimeout(r, 50));
       });
-      const sections = within(await screen.findByRole('tablist', { name: 'Result sections' }, { timeout: 10000 }));
+      const sections = within(await screen.findByRole('tablist', { name: 'Result sections' }));
       for (const tab of sections.getAllByRole('tab')) {
         await act(async () => {
           fireEvent.click(tab);
@@ -264,5 +286,5 @@ describe('the app reaches the engine only through the backend', () => {
       if (agent) Object.defineProperty(navigator, 'userAgent', agent);
       else delete (navigator as unknown as { userAgent?: string }).userAgent;
     }
-  }, 20000);
+  });
 });

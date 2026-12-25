@@ -27,32 +27,12 @@ if (got !== SHA256) {
   process.exit(1);
 }
 
-// ---- Native Rust relation-naming model (SmolLM2-360M-Instruct, Q4_K_M GGUF, Apache-2.0) ----------------------------
-// About 271 MB, too large to commit (GitHub rejects files over 100 MB), so it is fetched once, checked against the
-// SHA-256 sums below, and ignored by git. It ships inside the Tauri desktop installer as a native resource
-// (`src-tauri/resources/models/smollm2-360m-instruct`) and is loaded directly by Rust (`src-tauri/src/naming_llm.rs`)
-// without going through the WebView or Vite `dist/`.
-// Set NF_REQUIRE_NAMING_MODEL=1 (release builds) to fail the build if it cannot be obtained; otherwise a warning is printed
-// and relations are left "unnamed" in that build.
-// Set DBE2_WEB_NAMING_MODEL=1 to also fetch the legacy ONNX/WASM files for pure-browser builds.
+// Language models are not bundled: the desktop app downloads the one the user picks (src-tauri/src/models).
+// Set DBE2_WEB_NAMING_MODEL=1 to fetch a small naming model for pure-browser builds.
 import { mkdirSync as mk, createWriteStream, renameSync, statSync } from 'node:fs';
 import { createReadStream } from 'node:fs';
 import { pipeline as pipe } from 'node:stream/promises';
 import { Readable } from 'node:stream';
-
-const NATIVE_NAMING_DIR = 'src-tauri/resources/models/smollm2-360m-instruct';
-const NATIVE_NAMING_FILES = [
-  {
-    name: 'SmolLM2-360M-Instruct-Q4_K_M.gguf',
-    url: 'https://huggingface.co/bartowski/SmolLM2-360M-Instruct-GGUF/resolve/main/SmolLM2-360M-Instruct-Q4_K_M.gguf',
-    sha256: '2fa3f013dcdd7b99f9b237717fa0b12d75bbb89984cc1274be1471a465bac9c2',
-  },
-  {
-    name: 'tokenizer.json',
-    url: 'https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/tokenizer.json',
-    sha256: '9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c',
-  },
-];
 
 const WEB_NAMING_REPO = 'HuggingFaceTB/SmolLM2-360M-Instruct';
 const WEB_NAMING_DIR = `public/models/${WEB_NAMING_REPO}`;
@@ -85,19 +65,14 @@ async function fetchVerified(url, dest, want, label) {
   console.log(`  ok, ${(statSync(dest).size / 1e6).toFixed(1)} MB`);
 }
 
-async function ensureNamingModel() {
-  for (const { name, url, sha256 } of NATIVE_NAMING_FILES) {
-    await fetchVerified(url, `${NATIVE_NAMING_DIR}/${name}`, sha256, `native/${name}`);
-  }
-  if (process.env.DBE2_WEB_NAMING_MODEL === '1') {
-    for (const [name, want] of Object.entries(WEB_NAMING_FILES)) {
-      await fetchVerified(
-        `https://huggingface.co/${WEB_NAMING_REPO}/resolve/main/${name}`,
-        `${WEB_NAMING_DIR}/${name}`,
-        want,
-        `${WEB_NAMING_REPO}/${name}`,
-      );
-    }
+async function ensureWebNamingModel() {
+  for (const [name, want] of Object.entries(WEB_NAMING_FILES)) {
+    await fetchVerified(
+      `https://huggingface.co/${WEB_NAMING_REPO}/resolve/main/${name}`,
+      `${WEB_NAMING_DIR}/${name}`,
+      want,
+      `${WEB_NAMING_REPO}/${name}`,
+    );
   }
 }
 
@@ -135,11 +110,11 @@ const fetchOrWarn = async (fn, what, consequence) => {
   }
 };
 
-// Both native models ship on desktop and Android (see src-tauri/tauri.android.conf.json); only lightweight builds skip
-// them. On Android the naming switch starts off (src/services/naming/userNames.ts).
+if (process.env.DBE2_WEB_NAMING_MODEL === '1') {
+  await fetchOrWarn(ensureWebNamingModel, 'naming model', 'This build names tables from their key columns.');
+}
 if (process.env.DBE2_SKIP_NAMING_MODEL === '1') {
-  console.log('[assets] skipping native naming and embedding models for lightweight build');
+  console.log('[assets] skipping the native embedding model for a lightweight build');
 } else {
-  await fetchOrWarn(ensureNamingModel, 'naming model', 'This build leaves relations "unnamed".');
   await fetchOrWarn(ensureEmbeddingModel, 'native embedding model', 'Natural-language requests use keywords only.');
 }

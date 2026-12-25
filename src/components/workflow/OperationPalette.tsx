@@ -30,6 +30,8 @@ interface OperationPaletteProps {
   onAdd: (label: string) => void;
   /** Add an operation together with the prerequisites it is missing. */
   onAddWithPrerequisites?: (label: string) => void;
+  /** Why Data Cleaner cannot repair anything (no language model); it is then grayed out but still adds its step. */
+  cleaningBlocked?: string | null;
   /** Current sidebar width in pixels; decides list or rail layout. */
   width?: number;
   onCollapse?: () => void;
@@ -51,6 +53,7 @@ export function OperationPalette({
   readyOperations = [],
   onAdd,
   onAddWithPrerequisites,
+  cleaningBlocked,
   width = DEFAULT_PALETTE_WIDTH,
   onCollapse,
   onResetWidth,
@@ -75,13 +78,14 @@ export function OperationPalette({
   const hintFor = useCallback(
     (label: string): string => {
       const state = stateOf(label);
+      if (cleaningBlocked && label === 'Data Cleaner') return `Repairs are off: ${cleaningBlocked}. It still trims values and drops blank rows`;
       if (state === 'added') return 'Already on the canvas';
       if (state === 'ready') return 'Click to add';
       return onAddWithPrerequisites
         ? `Needs ${missingFor(label).join(', ')}. Click to add it with its prerequisites`
         : `Needs ${missingFor(label).join(', ')} first`;
     },
-    [stateOf, missingFor, onAddWithPrerequisites],
+    [stateOf, missingFor, onAddWithPrerequisites, cleaningBlocked],
   );
 
   const activate = useCallback(
@@ -203,8 +207,9 @@ export function OperationPalette({
                   const visual = getOperationVisual(def.id);
                   const Icon = visual.icon;
                   const hint = hintFor(label);
+                  const off = !!cleaningBlocked && label === 'Data Cleaner';
                   const tile = (
-                    <span className="relative flex size-7 shrink-0 items-center justify-center rounded-md text-gray-600">
+                    <span className={`relative flex size-7 shrink-0 items-center justify-center rounded-md text-gray-600 ${off ? 'opacity-50' : ''}`}>
                       {Icon ? <Icon className="size-4" strokeWidth={1.9} aria-hidden /> : <span className="text-[10px] font-bold leading-none">{visual.glyph ?? '•'}</span>}
                     </span>
                   );
@@ -214,6 +219,7 @@ export function OperationPalette({
                         type="button"
                         data-palette-item
                         data-state={state}
+                        data-off={off || undefined}
                         disabled={state === 'added'}
                         aria-label={`${label}. ${def.description}. ${hint}`}
                         onClick={() => activate(label)}
@@ -227,15 +233,16 @@ export function OperationPalette({
                           list ? 'w-full gap-2 px-1.5 py-1' : 'size-10 justify-center border border-gray-200 bg-white',
                           state === 'added' ? 'cursor-not-allowed' : 'hover:bg-gray-100',
                           !list && state !== 'added' ? 'hover:border-gray-300' : '',
-                          '',
                         ].join(' ')}
                       >
                         {tile}
                         {list && (
                           <span className="min-w-0 flex-1">
-                            <span className={`block truncate text-sm ${state === 'locked' ? 'text-gray-500' : 'text-gray-900'}`}>{label}</span>
+                            <span className={`block truncate text-sm ${off || state === 'locked' ? 'text-gray-500' : 'text-gray-900'}`}>{label}</span>
                           </span>
                         )}
+                        {/* Said in words: paler text would be hard to read. */}
+                        {list && off && <span className="shrink-0 text-xs text-gray-500">needs a model</span>}
                         {state === 'added' && (
                           <span
                             className={list ? 'flex size-4 shrink-0 items-center justify-center text-gray-900' : 'absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-gray-900 text-white nf-btn-primary'}
