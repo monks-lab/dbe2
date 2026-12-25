@@ -47,7 +47,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "resources": ["resources/models/all-minilm-l6-v2/*"],
+    "resources": ["resources/models/**/*"],
     "createUpdaterArtifacts": true,
     "fileAssociations": [
       { "ext": ["csv"], "name": "CSV data", "description": "Comma-separated values", "mimeType": "text/csv", "role": "Viewer" },
