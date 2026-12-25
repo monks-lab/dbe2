@@ -116,7 +116,7 @@ jobs:
 
       - uses: ./.github/actions/setup
 
-      - name: Build web bundle (without desktop-only naming LLM)
+      - name: Build web bundle (without the desktop-only model files)
         env:
           DBE2_SKIP_NAMING_MODEL: "1"
         run: bun run build

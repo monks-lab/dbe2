@@ -18,6 +18,7 @@ import DatabaseService, {
 } from './databaseService';
 import type { EngineMessage, NameReply } from '../../workers/engine.worker';
 import type { NamerFn } from '../naming/applyNames';
+import { aiStatus } from '../ai/models';
 
 export interface EngineRun {
   promise: Promise<ProcessingResult>;
@@ -64,9 +65,13 @@ function runNative(
   const runId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let cancelled = false;
   let rejectRun: ((e: Error) => void) | null = null;
-  const channel = new Channel<ProcessingState>();
-  channel.onmessage = p => {
-    if (!cancelled) onProgress(p);
+  // One channel per command: it closes when its command ends, so a shared one would lose all later progress.
+  const progressChannel = () => {
+    const channel = new Channel<ProcessingState>();
+    channel.onmessage = p => {
+      if (!cancelled) onProgress(p);
+    };
+    return channel;
   };
   const promise = new Promise<ProcessingResult>((resolve, reject) => {
     rejectRun = reject;
@@ -115,20 +120,20 @@ function runNative(
           }
         }
       }
-      // The model answers before the analysis, since its answers decide what is cleaned and which rules count.
+      // The agent works before the analysis, since it decides what is cleaned and which rules count.
       const review: Record<string, unknown> = {};
-      if (options.repairAnomalies !== false && (options.aiReview === 'local' || options.aiReview === 'claude')) {
+      if (options.repairAnomalies !== false && options.aiReview && options.aiReview !== 'off') {
         try {
           const r = await invoke<{ decisions: unknown; status: unknown } | null>('engine_review', {
             runId,
             uploads,
             operations,
             options: engineOptions(options, { notes, skipped }),
-            onProgress: channel,
+            onProgress: progressChannel(),
           });
           if (r) Object.assign(review, { reviewDecisions: r.decisions, reviewStatus: r.status });
         } catch (e) {
-          notes.push(`The AI review failed (${asError(e).message}); the data was cleaned by the rules only.`);
+          notes.push(`The cleaning agent failed (${asError(e).message}), so the data was not changed.`);
         }
         if (cancelled) throw new Error('Processing was cancelled.');
       }
@@ -137,12 +142,12 @@ function runNative(
         uploads,
         operations,
         options: { ...engineOptions(options, { notes, skipped }), ...review },
-        onProgress: channel,
+        onProgress: progressChannel(),
       });
       if (cancelled) throw new Error('Processing was cancelled.');
       const effectiveNamer: NamerFn | null | undefined =
         namer ??
-        (options.namingMode === 'model'
+        (options.namingMode === 'model' && run.naming.length > 0 && (await aiStatus(options)).available
           ? (items, onNamingProgress) => {
               const namingChannel = new Channel<{ done: number; total: number }>();
               namingChannel.onmessage = p => {
@@ -151,12 +156,13 @@ function runNative(
               return invoke<Record<string, string>>('engine_name_relations', {
                 runId,
                 items,
+                options: engineOptions(options, { notes, skipped }),
                 onProgress: namingChannel,
               });
             }
           : null);
       const { answers, error } = await askNamer(effectiveNamer, run.naming, onProgress);
-      return invoke<ProcessingResult>('engine_finish', { session: run.session, answers, namerError: error, onProgress: channel });
+      return invoke<ProcessingResult>('engine_finish', { session: run.session, answers, namerError: error, onProgress: progressChannel() });
     })().then(resolve, e => reject(asError(e)));
   });
   return {

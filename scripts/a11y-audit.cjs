@@ -33,6 +33,7 @@ fs.writeFileSync(csv, rows.join('\n'));
   const found = [];
   for (const theme of ['light', 'dark']) {
     const page = await browser.newPage({ viewport: { width: 1300, height: 820 } });
+    await page.addInitScript(() => localStorage.setItem('dbe2.walkthrough', 'done')); // the first-launch tour
     await page.addInitScript(t => {
       try {
         localStorage.setItem('dbe2.theme', t);

@@ -28,20 +28,28 @@ cargo run --release -p dbe2-core --example erd_eval -- <folder> [answers folder]
 designs, in the format of `designs.json`. With an answers folder, the question for the language model is written to
 `<name>.prompt.txt`. Save the model's answer as `<name>.json` and run again.
 
-## Results (11.0.1)
+To let a downloaded model clean the files first (desktop only), point `DBE2_AI` at the app's `ai` folder:
 
-F1 counts columns placed in the right table. "Before" is the engine without this release's schema rules.
+```
+cargo run --release -p dbe2 --example agent_eval -- <folder> <answers folder> '{"aiGpu":"cuda"}'
+```
 
-| Dataset | Before | Rules only | Rules and model | What still differs |
-| --- | --- | --- | --- | --- |
-| hospital | 0.25 | 0.76 | 1.00 | |
-| beers | 0.85 | 1.00 | 1.00 | |
-| flights | 0.67 | 0.75 | 0.75 | Actual departure and arrival times stay with each report |
-| movies_1 | 0.55 | 1.00 | 1.00 | |
-| superstore | 0.29 | 0.86 | 0.86 | See below |
-| rayyan | 0.78 | 0.80 | 0.80 | No `Journal` table |
+## Results (12.0.0)
 
-The model answers came from Claude. "Before" for the last three was measured after the first round of improvements.
+F1 counts columns placed in the right table. "Before" is the engine without the schema rules of version 11. The two
+Qwen3.5 columns are one run each of the cleaning agent, together with the decision model vLLM D3 Lite, on CUDA. The Claude
+column was measured with version 11's review and not repeated.
+
+| Dataset | Before | Algorithms only | Qwen3.5 2B | Qwen3.5 4B | Claude | What still differs |
+| --- | --- | --- | --- | --- | --- | --- |
+| hospital | 0.25 | 0.76 | 0.76 | 0.96 | 1.00 | |
+| beers | 0.85 | 1.00 | 1.00 | 1.00 | 1.00 | |
+| flights | 0.67 | 0.75 | 0.75 | 0.75 | 0.75 | Actual departure and arrival times stay with each report |
+| movies_1 | 0.55 | 1.00 | 1.00 | 1.00 | 1.00 | |
+| superstore | 0.29 | 0.86 | 0.86 | 0.86 | 0.86 | See below |
+| rayyan | 0.78 | 0.80 | 0.80 | 0.80 | 0.80 | No `Journal` table |
+
+"Before" for the last three was measured after the first round of improvements.
 
 The remaining differences are not repaired on purpose:
 

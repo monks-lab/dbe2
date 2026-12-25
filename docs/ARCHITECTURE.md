@@ -55,32 +55,63 @@ engine therefore serves every runtime, and results are the same everywhere.
 
 ### Runs in two phases
 
-The on-device naming model runs in the webview, between the engine's two phases:
+The chosen language model names tables between the engine's two phases:
 
 1. `prepare` always validates the requested pipeline (no caller can skip it; the engine is the authority), reads every file (spreadsheets become one table per sheet), runs the selected
    operations for each table and returns the naming questions (column lists only).
-2. The UI asks the naming model (using prompts built in Rust), then `finish` applies user and model names, detects
+2. The UI asks the language model for names (`engine_name_relations`), then `finish` applies user and model names, detects
    cross-file foreign keys, assembles the schema and builds every output.
 
 In the desktop app, files opened via OS file associations, native drag-drop (`dragDropEnabled: true`), or the native file dialog (`pick_data_files`) are authorized by path and read directly in Rust (`engine_upload_path`) with zero IPC byte copy; browser/legacy files fall back to `engine_upload`. Progress streams back over a Tauri channel and `engine_cancel` sets a flag the engine checks between steps and inside FD mining. Desktop platform detection, clipboard writes, disk-backed settings (`settings.json`), and structured logs use official Tauri v2 plugins (`os`, `clipboard-manager`, `store`, `log`). In the browser the WebAssembly build runs in a Web Worker and cancelling terminates the worker.
 
-### Cleaning and the AI review
+### The cleaning agent
 
-`cleaning::clean` runs in the Data Cleaner step. It repairs what the data proves and records each repair with a stable
-id; `keptOriginals` lists the ids the user undid. The desktop UI calls `engine_review` before `engine_prepare`:
+Cleaning is done by a language model that works on each table through tools. The desktop UI calls `engine_review` before
+`engine_prepare`:
 
-1. `pipeline::review_requests` cleans each table and collects what is still open: look-alike values, near-certain rules
-   that a few rows break, and exact dependencies that may be coincidences. `review::request` turns that into one prompt
-   per table with an answer schema.
-2. `src-tauri/src/review.rs` asks the model (Ollama, an OpenAI-compatible server, or Claude through its Rust SDK).
-3. `review::accept` drops every answer that does not match a question. The rest goes to `engine_prepare` as
-   `reviewDecisions`: merges are applied while cleaning, and dependencies judged coincidental are left out of key
-   discovery and the schema (`review::drop_coincidences`), without making a split lossy.
+1. `pipeline::benches` makes a workbench (`agent::Bench`) for each table: the repairs the cleaning rules suggest
+   (`cleaning::clean`), and the dependencies whose meaning is unclear.
+2. `src-tauri/src/agent.rs` lets the decision model, if one is downloaded, rate the open questions
+   (`/v1/systemone`). Only models that llama.cpp lists with the output `decisions` can do this; others with "decision" in
+   their name are refused with a message. What it is sure about is settled.
+3. The language model then calls tools: `look_at_column`, `look_at_rows`, `show_suggestion`, `decide_suggestions`,
+   `replace_value`, `check_rule`, `decide_rules`, `finish`. The bench runs each call and checks it: columns and values
+   must exist, digits must stay the same, and a replacement must not contradict the rest of the table. A refused call
+   goes back to the model with the reason. The loop ends at `finish`, after 40 turns, or when the model is stuck. A local
+   model also has a time limit, and must decide after six looks in a row. If it stops early, the suggestions the decision
+   model supports are made and the rest is left alone.
+4. The decisions go to `engine_prepare` as `reviewDecisions`. What was not approved is not changed. Dependencies judged
+   coincidental are left out of keys and schema (`review::drop_coincidences`), without making a split lossy.
+
+The three parts vote. A local language model cannot reject a repair that the algorithms suggest and the decision model
+supports (`Bench::disagrees`), and it is not asked about column rules (`Bench::leave_open_rules`): Qwen3.5 2B gave
+opposite answers on CUDA and Vulkan, and Qwen3.5 4B called four correct rules of one table coincidences. The decision
+model settles a rule only when it is at least 90% sure; otherwise the algorithms decide. Claude judges rules too, and its
+word is final. Once everything is decided, a local model gets three more turns to look for errors the
+rules missed.
+
+`keptOriginals` lists the repairs the user undid. With `cleaningNeedsModel`, which the interface always sets, a table
+without decisions is not cleaned. Without that option (command line, tests) every suggestion of the rules is applied.
+
+### Models
+
+`src-tauri/src/models` is the gateway to Hugging Face. Nothing is bundled or downloaded without a click.
+
+- `hub.rs`: search, file lists, and downloads that continue after a break. Only GGUF files (data, no code), at a pinned
+  commit, checked against the SHA-256 that Hugging Face lists.
+- `runtime.rs`: a pinned llama.cpp server, checked the same way and run as a separate process on 127.0.0.1 with a random
+  port and key. It frees its memory after five idle minutes and ends with the app.
+- `gpu.rs`: finds dedicated graphics cards through the installed NVIDIA driver and Vulkan, both loaded while running.
+- `token.rs`: the optional Hugging Face token, in the system's credential store.
+
+The graphics card runs the models only. The dependency search was tried on it too (CUDA, one hash insertion per row): on a
+GTX 1050 Ti one test over 100,000 rows took 0.53 ms, against 0.13 ms on one processor core, which can stop as soon as a
+rule is clearly broken. The search uses all processor cores instead.
 
 `plausibility::keep_meaningful` runs after key discovery. For tables with 100 rows or more, or 10 columns or more, it keeps
 only the dependencies a designer would act on: evidence is counted per entity, quantities identify nothing, and a column that merely names an
 identified entity gets no table of its own. A model's verdict settles the doubtful ones. `stacked::split` separates
-tables under each other before a file is read. All of this is off when *Repair typos, gaps and mixed formats* is off.
+tables under each other before a file is read. All of this is off when *Clean data with the language model* is off.
 `cargo run --release -p dbe2-core --example erd_eval` compares the result with hand-made designs (`examples/erd-eval`).
 
 The result's `dataCleaning` holds the repairs, open issues, ignored dependencies and how the review went.
@@ -210,7 +241,7 @@ Canvas state transitions, canonical chain sorting, `petgraph`-backed topological
   in Markdown is not rendered, table/span text is escaped, every name in the Graphviz
   DOT is escaped (`erd_dot.rs`) and the SVG is sanitised with DOMPurify, and the webview
   has a strict Content-Security-Policy (`src-tauri/tauri.conf.json`).
-- The webview makes no network requests, and the natural-language box uses a bundled model. The desktop backend makes two kinds: the update check, and the AI review (a loopback model server by default, Claude only if the user chooses it).
+- The webview makes no network requests, and the natural-language box uses a bundled model. The desktop backend makes these: the update check, model searches and downloads the user starts, and requests to the chosen language model (on this computer by default).
 
 ## Testing
 

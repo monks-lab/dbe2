@@ -40,6 +40,7 @@ fs.writeFileSync(files[1], ['course,title', 'DB,Databases', 'OS,Operating system
     if (!devices[device]) throw new Error(`Playwright has no device named "${device}"`);
     const ctx = await browser.newContext({ ...devices[device], reducedMotion: 'reduce' });
     const page = await ctx.newPage();
+    await page.addInitScript(() => localStorage.setItem('dbe2.walkthrough', 'done')); // the first-launch tour
     await page.addInitScript(t => {
       try {
         localStorage.setItem('dbe2.theme', t.endsWith('dark') ? 'dark' : 'light');

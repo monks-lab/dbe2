@@ -4,3 +4,6 @@ import { engine } from '../engine';
 import { fillSettingsCatalog, type SettingsCatalog } from '../services/settingsCatalog';
 
 fillSettingsCatalog(engine<SettingsCatalog>('settings.catalog'));
+
+// The first-launch tour has its own test; the others start where a returning user does.
+if (typeof localStorage !== 'undefined') localStorage.setItem('dbe2.walkthrough', 'done');

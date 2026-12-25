@@ -63,13 +63,12 @@ describe('naming prompt', () => {
 });
 
 describe('engine naming', () => {
-  it('without a namer, relations are unnamed ids and nothing is built from column names', async () => {
+  it('without a namer, relations are named from their key columns, never by a bare number', async () => {
     const r = await new DatabaseService().processFile(csv('orders.csv', orders), OPS);
     const names = (r.relations as any[]).map(x => x.name);
     expect(names).toContain('orders');
-    for (const n of names.filter(n => n !== 'orders')) expect(n).toMatch(/^relation_\d+$/);
-    // Index names (IDX_<table>_<column>) are built from columns by design; relation names must not be.
-    expect(r.outputFiles.map(f => f.content).join('\n')).not.toMatch(/customer_id_customer_city|(?<!IDX_)orders_customer/);
+    expect(names).toContain('Customer');
+    for (const n of names) expect(n).not.toMatch(/^relation_\d+$/i);
   });
 
   it('uses the model answer, never sends sample values, and the user name wins', async () => {
@@ -91,13 +90,13 @@ describe('engine naming', () => {
     expect((r2.relations as any[]).some(x => x.name === 'Client' && x.nameSource === 'user')).toBe(true);
   });
 
-  it('keeps going with unnamed relations when the model fails', async () => {
+  it('names relations from their keys when the model fails', async () => {
     const namer = async () => {
       throw new Error('model missing');
     };
     const r = await new DatabaseService().processFile(csv('orders.csv', orders), OPS, undefined, { namer });
     expect(r.success).toBe(true);
-    expect((r.relations as any[]).some(x => x.nameSource === 'placeholder')).toBe(true);
+    expect((r.relations as any[]).some(x => x.nameSource === 'placeholder')).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ const OutputPage = lazy(() => import('./components/OutputPage'));
 const SettingsPage = lazy(() => import('./components/SettingsPage'));
 import { useAppSettings } from './hooks/useAppSettings';
 import { useThemeMenuToggle } from './theme/useThemeMenuToggle';
+import { RunStatus } from './components/workflow/RunStatus';
 import { OperationPalette } from './components/workflow/OperationPalette';
 import { FilesPanel } from './components/workflow/FilesPanel';
 import { FlowCanvas } from './components/workflow/FlowCanvas';
@@ -20,6 +21,8 @@ import { WorkspaceTabBar } from './components/workflow/WorkspaceTabBar';
 import { useWorkspaceTabs, MAX_TABS, type TabStatus } from './hooks/useWorkspaceTabs';
 import { WorkspaceNameDialog } from './components/workflow/WorkspaceNameDialog';
 import { ConfirmDialog } from './components/common/ConfirmDialog';
+import { Walkthrough, walkthroughSeen } from './components/Walkthrough';
+import { useCleaningBlocked } from './hooks/useModels';
 import { useModelNaming } from './hooks/useModelNaming';
 import { activeSurface } from './utils/tabColors';
 import { DEFAULT_PALETTE_WIDTH, isListMode, usePaletteResize } from './hooks/usePaletteResize';
@@ -62,10 +65,11 @@ function Workspace({ tabId, active, onStatus, onSuggestTitle }: WorkspaceProps) 
   const navigate = useNavigate();
   const { fitView } = useReactFlow();
   // No dataset is preloaded: results always come from files the user uploaded.
+  const cleaningBlocked = useCleaningBlocked();
   const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
   const [processedResults, setProcessedResults] = useState<any>(() => loadCachedResult(tabId));
 
-  const { isProcessing, processFiles } = useNormalization();
+  const { isProcessing, processFiles, progress, cancelProcessing } = useNormalization();
   // The SQL dialect asked for in the request box ("... in PostgreSQL"); unset means the default output.
   const [sqlDialect, setSqlDialect] = useState<SQLDialect | undefined>(undefined);
 
@@ -235,10 +239,6 @@ function Workspace({ tabId, active, onStatus, onSuggestTitle }: WorkspaceProps) 
     return executePipeline(uploadedFiles, graph.operationLabels, extra);
   }, [executePipeline, graph.validation, graph.operationLabels, hasFiles, isProcessing, logMessage, operationCount, uploadedFiles]);
 
-  const handleRun = useCallback(() => {
-    void runCurrent();
-  }, [runCurrent]);
-
   const handleRunAll = useCallback(async () => {
     if (!hasFiles) {
       logMessage('error', 'Upload at least one CSV file before running the pipeline.', 'EXECUTION');
@@ -254,6 +254,11 @@ function Workspace({ tabId, active, onStatus, onSuggestTitle }: WorkspaceProps) 
     requestAnimationFrame(() => void fitView({ padding: 0.08, maxZoom: 1.1, duration: 400 }));
     return executePipeline(files, steps);
   }, [executePipeline, fitView, graph, hasFiles, isProcessing, logMessage, uploadedFiles]);
+
+  const handleRun = useCallback(() => {
+    // Files but no steps yet: run everything rather than answer with an error.
+    void (hasFiles && operationCount === 0 ? handleRunAll() : runCurrent());
+  }, [handleRunAll, hasFiles, operationCount, runCurrent]);
 
   const handleViewOutput = useCallback(async () => {
     // While a run is in progress the canvas is left alone; its results open when it finishes.
@@ -404,6 +409,7 @@ function Workspace({ tabId, active, onStatus, onSuggestTitle }: WorkspaceProps) 
           readyOperations={graph.readyOperations}
           onAdd={graph.tryAddOperation}
           onAddWithPrerequisites={addWithPrerequisites}
+          cleaningBlocked={cleaningBlocked}
           width={palette.width}
         />
         </div>
@@ -448,6 +454,7 @@ function Workspace({ tabId, active, onStatus, onSuggestTitle }: WorkspaceProps) 
             isValidConnection={graph.isValidConnection}
           />
         </div>
+        {isProcessing && <RunStatus progress={progress} onStop={cancelProcessing} />}
       </main>
     </div>
   );
@@ -496,11 +503,12 @@ function AppShell() {
   // One dialog at a time: naming the first workspace (on launch), naming a new one (+), confirming that a
   // workspace with work in it is closed, or naming the workspace that replaces the last one when it is closed.
   type ShellDialog =
+    | { kind: 'tour'; then: 'first' | null }
     | { kind: 'first' }
     | { kind: 'new' }
     | { kind: 'confirm-close'; id: string }
     | { kind: 'replace-last'; id: string };
-  const [dialog, setDialog] = useState<ShellDialog | null>({ kind: 'first' });
+  const [dialog, setDialog] = useState<ShellDialog | null>(() => (walkthroughSeen() ? { kind: 'first' } : { kind: 'tour', then: 'first' }));
   const askForNewWorkspace = useCallback(() => {
     if (tabsRef.current.length >= MAX_TABS) return;
     setDialog({ kind: 'new' });
@@ -660,11 +668,12 @@ function AppShell() {
           path="/settings"
           element={
             <Suspense fallback={<OutputSkeleton />}>
-              <SettingsPage onBack={closeSettings} />
+              <SettingsPage onBack={closeSettings} section={(location.state as { section?: string } | null)?.section} onTour={() => setDialog({ kind: 'tour', then: null })} />
             </Suspense>
           }
         />
       </Routes>
+      {dialog?.kind === 'tour' && <Walkthrough onDone={() => setDialog(dialog.then && { kind: dialog.then })} />}
       {dialog?.kind === 'first' && (
         <WorkspaceNameDialog
           title="Name your workspace"

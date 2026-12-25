@@ -78,7 +78,9 @@ pub struct Options {
     pub repair_anomalies: Option<bool>,
     /// Ids of repairs the user turned down: the original values stay.
     pub kept_originals: Option<std::collections::HashSet<String>>,
-    /// The language model's validated answers, by table (see `review`).
+    /// The interface cleans with a language model only: a table without `review_decisions` is left as it is.
+    pub cleaning_needs_model: Option<bool>,
+    /// What the cleaning agent decided, by table (see `agent`).
     pub review_decisions: Option<std::collections::HashMap<String, crate::cleaning::Decisions>>,
     /// How the review went (`provider`, `model`, `error`), shown with the result.
     pub review_status: Option<Value>,
@@ -302,7 +304,11 @@ pub fn analyze_rows(
         data_processor::clean_in_place(&mut data);
         a.log
             .push(("SUCCESS", format!("Data cleaned: {} rows remaining", data.len())));
-        if options.repair_anomalies.unwrap_or(true) {
+        let decided = options
+            .review_decisions
+            .as_ref()
+            .is_some_and(|d| d.contains_key(table_name));
+        if options.repair_anomalies.unwrap_or(true) && (decided || !options.cleaning_needs_model.unwrap_or(false)) {
             ctx.check()?;
             let keep = options.kept_originals.clone().unwrap_or_default();
             a.cleaning = crate::cleaning::clean(&mut data, table_name, decisions, &keep).0;

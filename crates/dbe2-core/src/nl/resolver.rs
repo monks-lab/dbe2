@@ -386,6 +386,8 @@ pub fn finalize_resolve(
                     targets
                         .iter()
                         .find(|t| dependency_closure(std::slice::from_ref(*t)).is_ok_and(|c| c.contains(dep.as_str())))
+                        // Added for the diagram alone (see `plan_for`).
+                        .or_else(|| targets.iter().find(|t| *t == "ERD Generator"))
                         .map(|t| (dep.clone(), t.clone()))
                 })
                 .collect();

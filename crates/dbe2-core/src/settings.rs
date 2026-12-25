@@ -14,7 +14,7 @@ fn defaults() -> Map<String, Value> {
         "erdNotation": "crow", "erdDirection": "TB", "erdShowAttributes": "auto",
         "erdExportTheme": "match", "erdPngScale": 2,
         "skipPreambleRows": true, "mergeOverlappingFiles": false,
-        "repairAnomalies": true, "aiReview": "local", "aiLocalUrl": "http://127.0.0.1:11434", "aiLocalModel": "",
+        "repairAnomalies": true, "aiReview": "models", "aiLlm": "", "aiDecision": "", "aiGpu": "off", "aiLocalUrl": "http://127.0.0.1:11434", "aiLocalModel": "",
         "aiClaudeModel": "claude-opus-5-6",
         "maxLhsSize": 4, "fdSampleSize": 10000, "nearKeyRatio": 0.9, "fdNullSemantics": "equal",
         "completeDeterminantsOnly": true, "acceptApproximateFDs": false, "minFdConfidence": 0.85,
@@ -36,12 +36,15 @@ fn defaults() -> Map<String, Value> {
 
 /// Settings the role presets leave alone: how the app looks and behaves, not how it analyses.
 /// Which model reviews the data is a choice about privacy, so a preset never changes it either.
-const PRESET_KEEPS: [&str; 8] = [
+const PRESET_KEEPS: [&str; 11] = [
     "theme",
     "compactDensity",
     "showMinimap",
     "confirmCloseWorkspace",
     "aiReview",
+    "aiLlm",
+    "aiDecision",
+    "aiGpu",
     "aiLocalUrl",
     "aiLocalModel",
     "aiClaudeModel",
@@ -79,7 +82,7 @@ fn preset_info(id: &str) -> (&'static str, &'static str, &'static str, Value) {
         "lowMemory" => (
             "Low Memory",
             "Laptops & Huge CSVs",
-            "Serializes multi-file analysis, caps memory budget, releases intermediate rows early, and disables local LLM naming.",
+            "Serializes multi-file analysis, caps memory budget, releases intermediate rows early, and names tables from their keys.",
             json!({"lowMemoryMode": true, "maxParallelFiles": 1, "memoryBudgetMb": 2048,
                 "keepIntermediateRows": false, "namingMode": "rules", "fdSampleSize": 5000}),
         ),
@@ -102,7 +105,8 @@ fn allowed(key: &str) -> Option<&'static [&'static str]> {
         "erdExportTheme" => &["match", "light", "dark", "print"],
         "fdNullSemantics" => &["equal", "distinct"],
         "namingMode" => &["model", "rules"],
-        "aiReview" => &["local", "claude", "off"],
+        "aiReview" => &["models", "server", "claude", "off"],
+        "aiGpu" => &["off", "cuda", "vulkan"],
         "sqlDialect" => &["sqlite", "postgresql", "mysql", "ansi", "all"],
         _ => return None,
     })
@@ -154,9 +158,9 @@ pub fn sanitize(raw: &Value, env: &Value) -> Map<String, Value> {
             {
                 *slot = u.into();
             }
-        } else if key == "aiLocalModel" || key == "aiClaudeModel" {
+        } else if ["aiLocalModel", "aiClaudeModel", "aiLlm", "aiDecision"].contains(&key.as_str()) {
             if let Some(m) = v.as_str().map(str::trim).filter(|m| m.len() <= 200) {
-                if key == "aiLocalModel" || !m.is_empty() {
+                if key != "aiClaudeModel" || !m.is_empty() {
                     *slot = m.into();
                 }
             }
@@ -173,6 +177,13 @@ pub fn sanitize(raw: &Value, env: &Value) -> Map<String, Value> {
         } else if v.is_boolean() {
             *slot = v.clone();
         }
+    }
+    // Before v12, "local" meant a model server. Whoever set one up keeps it; the rest get downloaded models, which
+    // fall back to a server at the usual address.
+    if src.get("aiReview") == Some(&json!("local")) {
+        let d = defaults();
+        let own = ["aiLocalUrl", "aiLocalModel"].iter().any(|k| out[*k] != d[*k]);
+        out.insert("aiReview".into(), if own { "server" } else { "models" }.into());
     }
     out
 }
@@ -232,6 +243,9 @@ fn processing_options(s: &Map<String, Value>) -> Value {
         "mergeOverlappingFiles",
         "repairAnomalies",
         "aiReview",
+        "aiLlm",
+        "aiDecision",
+        "aiGpu",
         "aiLocalUrl",
         "aiLocalModel",
         "aiClaudeModel",
@@ -244,6 +258,8 @@ fn processing_options(s: &Map<String, Value>) -> Value {
     ] {
         out.insert(key.into(), get(key));
     }
+    // Cleaning is the agent's work: without a language model the data stays as it is.
+    out.insert("cleaningNeedsModel".into(), json!(true));
     let deterministic = on("deterministicFdBudget");
     out.insert(
         "timeout".into(),
@@ -341,6 +357,17 @@ mod tests {
         assert_eq!(st["processingOptions"]["timeout"], json!(0));
         assert_eq!(st["processingOptions"]["maxFdCombinations"], json!(500000));
         assert!(st["processingOptions"].get("memoryBudgetMb").is_none());
+    }
+
+    #[test]
+    fn older_ai_choices_carry_over() {
+        let review = |v: Value| sanitize(&v, &env())["aiReview"].clone();
+        assert_eq!(review(json!({"aiReview": "local"})), json!("models"));
+        assert_eq!(
+            review(json!({"aiReview": "local", "aiLocalModel": "qwen3"})),
+            json!("server")
+        );
+        assert_eq!(review(json!({"aiReview": "claude"})), json!("claude"));
     }
 
     #[test]

@@ -24,6 +24,7 @@ import { SqlSchemaSection } from './output/SqlSchemaSection';
 import { OutputSkeleton } from './output/OutputSkeleton';
 import { Button } from '@/components/ui/button';
 import type { WorkspaceTab } from '../hooks/useWorkspaceTabs';
+import { canRunModels } from '../services/ai/models';
 import { loadCachedResult, saveCachedResult } from '../utils/resultCache';
 
 type OutputPageProps = { tabId: string; tabs?: WorkspaceTab[] };
@@ -255,6 +256,7 @@ function OutputContent({
               <DataCleaningSection
                 key={safeResults.resultId}
                 cleaning={safeResults.dataCleaning}
+                onGetModel={canRunModels() ? () => navigate('/settings', { state: { section: 'ai' } }) : undefined}
                 onKeepOriginals={sourceTab ? keptOriginals => navigate('/', { state: { rerun: { tabId, keptOriginals } } }) : undefined}
               />
               <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">

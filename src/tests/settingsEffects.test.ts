@@ -36,8 +36,8 @@ describe('Settings change the analysis', () => {
   });
 
   it('approximate FDs: reported by confidence, used for the schema only when accepted', async () => {
-    // The one wrong country is what makes the dependency approximate; by default it is repaired.
-    expect((await run(one, {}, full)).approx).toBe(0);
+    // The one wrong country is what makes the dependency approximate. Without a language model it is left as it is.
+    expect((await run(one, {}, full)).approx).toBeGreaterThan(0);
     const asFound = { repairAnomalies: false };
     const base = await run(one, asFound, full);
     expect(base.approx).toBeGreaterThan(0);

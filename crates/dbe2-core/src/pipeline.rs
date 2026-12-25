@@ -775,17 +775,17 @@ fn single_table_name(file: &str) -> String {
     }
 }
 
-/// Tables above this many cells are cleaned by the rules only: mining them twice would double the run.
+/// Tables above this many cells are not mined for coincidences before the run: that would double its time.
 const REVIEW_CELLS: usize = COMPACT_RESULT_CELLS;
 
-/// What to ask a language model before [`prepare`]: one question per table that has something open. Pass the
-/// accepted answers back as the `reviewDecisions` option, by table name.
-pub fn review_requests(
+/// The workbenches for the cleaning agent, one per table that has something to clean or judge. Pass their
+/// [`crate::agent::Bench::decisions`] back as the `reviewDecisions` option, by table name.
+pub fn benches(
     files: Vec<InputFile>,
     ops: &[String],
     raw_options: &Value,
     cancelled: &dyn Fn() -> bool,
-) -> Vec<crate::review::Request> {
+) -> Vec<crate::agent::Bench> {
     let options: Options = serde_json::from_value(raw_options.clone()).unwrap_or_default();
     if !options.repair_anomalies.unwrap_or(true) || !ops.iter().any(|o| canonical(o) == "Data Cleaner") {
         return vec![];
@@ -795,25 +795,12 @@ pub fn review_requests(
     let mut names = IdentifierRegistry::new();
     let keep = options.kept_originals.clone().unwrap_or_default();
     let mut out = Vec::new();
-    for f in &files {
-        let name = if single {
-            single_table_name(&f.name)
-        } else {
-            names.fresh(&strip_extension(&f.name).to_lowercase())
-        };
-        if cancelled() {
+    let rules = |t: &Table| {
+        if t.len() * t.columns_raw().len() > REVIEW_CELLS {
             return vec![];
         }
-        let Ok(Loaded { mut rows, .. }) = load_csv(f, &options, &mut Logger::new()) else {
-            continue;
-        };
-        if rows.is_empty() || rows.len() * rows.columns_raw().len() > REVIEW_CELLS {
-            continue;
-        }
-        crate::data_processor::clean_in_place(&mut rows);
-        let (_, open) = crate::cleaning::clean(&mut rows, &name, &Default::default(), &keep);
         let mined = crate::normalization::mine_fds_detailed(
-            &rows,
+            t,
             2,
             crate::fd_miner::MineOptions {
                 aborted: Some(cancelled),
@@ -826,8 +813,28 @@ pub fn review_requests(
             },
         );
         let fds: Vec<crate::types::Fd> = mined.fds.iter().map(|f| f.to_fd()).collect();
-        let exact = crate::normalization::exact_fds(&fds);
-        out.extend(crate::review::request(&name, &rows, &open, &exact));
+        crate::plausibility::worth_asking(t, &crate::normalization::exact_fds(&fds))
+    };
+    for f in &files {
+        let name = if single {
+            single_table_name(&f.name)
+        } else {
+            names.fresh(&strip_extension(&f.name).to_lowercase())
+        };
+        if cancelled() {
+            return vec![];
+        }
+        let Ok(Loaded { mut rows, .. }) = load_csv(f, &options, &mut Logger::new()) else {
+            continue;
+        };
+        if rows.is_empty() {
+            continue;
+        }
+        crate::data_processor::clean_in_place(&mut rows);
+        let bench = crate::agent::Bench::new(&name, rows, keep.clone(), &rules);
+        if !bench.is_idle() {
+            out.push(bench);
+        }
     }
     out
 }
@@ -1320,10 +1327,8 @@ pub fn finish(
     if let Some(a) = &answers {
         accept_model_names(&mut chosen, &to_ask, a);
     }
-    let by_rule = options.naming_mode.as_deref() == Some("rules");
-    if by_rule {
-        accept_rule_names(&mut chosen, &to_ask);
-    }
+    // Whatever no model named is named from its key columns.
+    accept_rule_names(&mut chosen, &to_ask);
     let cleaning: Vec<crate::cleaning::CleaningReport> = match &mode {
         Mode::Failed(_) => vec![],
         Mode::Single(_, tables) => tables.iter().map(|t| t.analysis.cleaning.clone()).collect(),
@@ -1335,7 +1340,7 @@ pub fn finish(
         Mode::Single(mut run, mut tables) => {
             if let Some(e) = &namer_error {
                 run.log.warn(format!(
-                    "Relation naming model unavailable ({e}); relations are left unnamed."
+                    "Relation naming model unavailable ({e}); relations are named from their key columns."
                 ));
             }
             apply(&mut tables, false, &chosen);
@@ -1426,7 +1431,12 @@ fn finish_single(
         });
         match op {
             "ERD Generator" => {
-                erd = legacy::generate_erd(&mut a.relations_3nf).0;
+                // Without 3NF, the furthest normal form the run reached.
+                let drawn = [SetId::Three, SetId::Two, SetId::One]
+                    .into_iter()
+                    .find(|id| !set_ref(&a, *id).is_empty())
+                    .unwrap_or(SetId::Three);
+                erd = legacy::generate_erd(set_mut(&mut a, drawn)).0;
                 if a.bcnf_is_final {
                     a.relations_bcnf = a.relations_3nf.clone();
                 }

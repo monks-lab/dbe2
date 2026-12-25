@@ -169,79 +169,86 @@ fn partition_of_column(codes: &[u32], dict: usize, rows: usize) -> Partition {
     }
 }
 
-struct Refiner {
-    slot: Vec<u32>,
-    buckets: Vec<Vec<u32>>,
-}
-
-impl Refiner {
-    fn new(max_dict: usize) -> Refiner {
-        Refiner {
-            slot: vec![u32::MAX; max_dict.max(1)],
-            buckets: Vec::new(),
-        }
+/// `p` split further by the column `codes`.
+fn refine(p: &Partition, codes: &[u32], dict: usize, rows: usize) -> Partition {
+    thread_local! {
+        /// Where each code of the current group goes (`MAX`: not seen in it), and the rows gathered there.
+        static SCRATCH: std::cell::RefCell<(Vec<u32>, Vec<Vec<u32>>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
     }
-
-    /// Refine `p` by `codes`; returns the refined partition (when wanted) and the split rows.
-    fn refine(&mut self, p: &Partition, codes: &[u32], rows: usize, keep: bool) -> (Option<Partition>, usize, usize) {
-        let mut new_groups = Vec::new();
+    SCRATCH.with_borrow_mut(|(slot, buckets)| {
+        if slot.len() < dict {
+            slot.resize(dict, u32::MAX);
+        }
+        let mut groups = Vec::new();
         let mut covered = 0usize;
-        let mut groups_after = 0usize;
-        let mut split_rows = 0usize;
         for group in &p.groups {
             let mut used = 0usize;
             for &r in group {
-                let c = codes[r as usize] as usize;
-                let s = self.slot[c];
-                let b = if s == u32::MAX {
-                    self.slot[c] = used as u32;
-                    if self.buckets.len() <= used {
-                        self.buckets.push(Vec::new());
+                let s = &mut slot[codes[r as usize] as usize];
+                if *s == u32::MAX {
+                    *s = used as u32;
+                    if buckets.len() <= used {
+                        buckets.push(Vec::new());
                     }
-                    self.buckets[used].clear();
+                    buckets[used].clear();
                     used += 1;
-                    used - 1
-                } else {
-                    s as usize
-                };
-                self.buckets[b].push(r);
+                }
+                buckets[*s as usize].push(r);
             }
             for &r in group {
-                self.slot[codes[r as usize] as usize] = u32::MAX;
+                slot[codes[r as usize] as usize] = u32::MAX;
             }
-            if used <= 1 {
-                if keep {
-                    new_groups.push(group.clone());
-                }
-                covered += group.len();
-                groups_after += 1;
+            for b in buckets[..used].iter().filter(|b| b.len() >= 2) {
+                covered += b.len();
+                groups.push(b.clone());
+            }
+        }
+        let class_count = groups.len() + rows - covered;
+        Partition { groups, class_count }
+    })
+}
+
+/// Rows that must change for the column `codes` to follow from the partition's columns: in each group, all rows but
+/// those with its most frequent value (0: the dependency holds). None as soon as the confidence is below `min_conf`,
+/// which for an unrelated column takes a fraction of the rows.
+fn split_rows(p: &Partition, codes: &[u32], dict: usize, rows: usize, min_conf: f64) -> Option<usize> {
+    thread_local! {
+        /// Occurrences of each code in the current group; all zero between groups.
+        static SEEN: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    SEEN.with_borrow_mut(|seen| {
+        if seen.len() < dict {
+            seen.resize(dict, 0);
+        }
+        let mut split = 0usize;
+        for group in &p.groups {
+            let first = codes[group[0] as usize];
+            if group.iter().all(|&r| codes[r as usize] == first) {
                 continue;
             }
             let mut largest = 0;
-            for b in &self.buckets[..used] {
-                largest = largest.max(b.len());
-                if b.len() >= 2 {
-                    if keep {
-                        new_groups.push(b.clone());
-                    }
-                    covered += b.len();
-                    groups_after += 1;
-                }
+            for &r in group {
+                let n = &mut seen[codes[r as usize] as usize];
+                *n += 1;
+                largest = largest.max(*n);
             }
-            split_rows += group.len() - largest;
+            for &r in group {
+                seen[codes[r as usize] as usize] = 0;
+            }
+            split += group.len() - largest as usize;
+            if min_conf >= 1.0 || 1.0 - split as f64 / (rows as f64) < min_conf {
+                return None;
+            }
         }
-        let class_count = groups_after + rows - covered;
-        let refined = if keep {
-            Some(Partition {
-                groups: new_groups,
-                class_count,
-            })
-        } else {
-            None
-        };
-        (refined, split_rows, class_count)
-    }
+        Some(split)
+    })
 }
+
+/// Below this many cells to read, handing the work to other cores costs more than it saves.
+const PARALLEL_CELLS: usize = 100_000;
+const PARALLEL_ROWS: usize = 2_000;
+/// Combinations computed ahead together; some turn out not to be needed.
+const AHEAD: usize = 32;
 
 /// Ascending index combinations of size `size` out of `n`.
 fn combinations(n: usize, size: usize) -> Vec<Vec<usize>> {
@@ -313,8 +320,6 @@ pub fn mine(data: &Table, options: &MineOptions) -> MineResult {
                 .unwrap_or(false)
     };
 
-    let max_dict = encoded.iter().map(|(_, d)| *d).max().unwrap_or(1);
-    let mut refiner = Refiner::new(max_dict);
     let base: Vec<Partition> = encoded.iter().map(|(c, d)| partition_of_column(c, *d, rows)).collect();
     let constant: HashSet<usize> = (0..base.len()).filter(|&i| base[i].class_count == 1).collect();
 
@@ -350,10 +355,13 @@ pub fn mine(data: &Table, options: &MineOptions) -> MineResult {
         if alive.len() < level {
             break;
         }
-        for combo in combinations(alive.len(), level)
+        let combos: Vec<Vec<usize>> = combinations(alive.len(), level)
             .into_iter()
-            .map(|c| c.into_iter().map(|i| alive[i]).collect::<Vec<usize>>())
-        {
+            .map(|c| c.into_iter().map(|i| alive[i]).collect())
+            .collect();
+        // Partitions of the next few combinations, computed ahead on all cores.
+        let mut ready: HashMap<&[usize], Partition> = HashMap::new();
+        for (at, combo) in combos.iter().enumerate() {
             if out_of_budget(evaluated) {
                 truncated = true;
                 break 'search;
@@ -367,27 +375,33 @@ pub fn mine(data: &Table, options: &MineOptions) -> MineResult {
             if level > 1 && superkeys.iter().any(|k| k.iter().all(|a| combo.contains(a))) {
                 continue;
             }
-            if cache.contains_key(&combo) {
+            if cache.contains_key(combo) {
                 hits += 1;
             } else {
                 misses += 1;
-                let parent_key = &combo[..combo.len() - 1];
-                let last = combo[combo.len() - 1];
-                let empty_partition = Partition::default();
-                let parent = match cache.get(parent_key) {
-                    Some(p) => {
-                        hits += 1;
-                        p
-                    }
-                    None => {
-                        misses += 1;
-                        &empty_partition
-                    }
-                };
-                let (refined, _, _) = refiner.refine(parent, &encoded[last].0, rows, true);
-                cache.insert(combo.clone(), refined.unwrap_or_default());
+                match cache.contains_key(&combo[..level - 1]) {
+                    true => hits += 1,
+                    false => misses += 1,
+                }
+                if !ready.contains_key(combo.as_slice()) {
+                    ready.clear();
+                    let wanted = |c: &&Vec<usize>| {
+                        *c == combo
+                            || !(c.iter().any(|i| nullable.contains(i) || constant.contains(i))
+                                || superkeys.iter().any(|k| k.iter().all(|a| c.contains(a))))
+                    };
+                    let ahead = if rows >= PARALLEL_ROWS { AHEAD } else { 1 };
+                    let next: Vec<&Vec<usize>> = combos[at..].iter().filter(wanted).take(ahead).collect();
+                    let none = Partition::default();
+                    let made = crate::par_map(&next, |c| {
+                        let (last, parent) = (c[level - 1], cache.get(&c[..level - 1]).unwrap_or(&none));
+                        refine(parent, &encoded[last].0, encoded[last].1, rows)
+                    });
+                    ready.extend(next.into_iter().map(Vec::as_slice).zip(made));
+                }
+                cache.insert(combo.clone(), ready.remove(combo.as_slice()).unwrap_or_default());
             }
-            let partition = &cache[&combo];
+            let partition = &cache[combo];
             let base_count = partition.class_count;
             if base_count == 0 {
                 continue;
@@ -447,7 +461,7 @@ pub fn mine(data: &Table, options: &MineOptions) -> MineResult {
                             evaluated += rhs_candidates.len() as u64;
                             let names: Vec<String> = combo.iter().map(|&i| attributes[i].clone()).collect();
                             for (rhs, confidence, violations, unique_groups, coverage) in
-                                full_eval(&combo, &rhs_candidates, min_conf)
+                                full_eval(combo, &rhs_candidates, min_conf)
                             {
                                 let holds = confidence >= 1.0;
                                 let existing = mined_by_rhs.get(&rhs);
@@ -484,35 +498,32 @@ pub fn mine(data: &Table, options: &MineOptions) -> MineResult {
                 continue;
             }
             let names: Vec<String> = combo.iter().map(|&i| attributes[i].clone()).collect();
-            for rhs in 0..attributes.len() {
-                if combo.contains(&rhs) {
-                    continue;
-                }
+            let candidates: Vec<usize> = (0..attributes.len())
+                .filter(|rhs| {
+                    !combo.contains(rhs)
+                        && !mined_by_rhs.get(rhs).is_some_and(|l| {
+                            l.iter()
+                                .any(|(c, conf)| *conf == 1.0 && c.iter().all(|a| combo.contains(a)))
+                        })
+                })
+                .collect();
+            evaluated += candidates.len() as u64;
+            // Whether one column follows from `combo` says nothing about the others, so all cores can share the work.
+            let test = |&rhs: &usize| match is_superkey {
+                true => Some(0),
+                false => split_rows(partition, &encoded[rhs].0, encoded[rhs].1, rows, min_conf),
+            };
+            let cells = partition.groups.iter().map(Vec::len).sum::<usize>() * candidates.len();
+            let splits: Vec<Option<usize>> = if !is_superkey && cells >= PARALLEL_CELLS {
+                crate::par_map(&candidates, test)
+            } else {
+                candidates.iter().map(test).collect()
+            };
+            for (rhs, split_rows) in candidates.into_iter().zip(splits) {
+                let Some(split_rows) = split_rows else { continue };
+                let holds = split_rows == 0;
+                let confidence = 1.0 - split_rows as f64 / rows as f64;
                 let existing = mined_by_rhs.get(&rhs);
-                if existing
-                    .map(|l| {
-                        l.iter()
-                            .any(|(c, conf)| *conf == 1.0 && c.iter().all(|a| combo.contains(a)))
-                    })
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-                evaluated += 1;
-                let (holds, split_rows, confidence) = if is_superkey {
-                    (true, 0usize, 1.0)
-                } else {
-                    let (_, split, count) = refiner.refine(partition, &encoded[rhs].0, rows, false);
-                    let holds = count == base_count;
-                    if !holds && min_conf >= 1.0 {
-                        continue;
-                    }
-                    let conf = if holds { 1.0 } else { 1.0 - split as f64 / rows as f64 };
-                    if conf < min_conf {
-                        continue;
-                    }
-                    (holds, split, conf)
-                };
                 if !holds
                     && existing
                         .map(|l| {
@@ -1067,6 +1078,75 @@ mod tests {
             .iter()
             .any(|f| f.lhs == vec!["city".to_string()] && f.rhs == "zip" && f.confidence == 1.0));
         assert!(r.fds.iter().any(|f| f.lhs == vec!["id".to_string()] && f.rhs == "city"));
+    }
+
+    /// Every answer is what counting each group's most frequent value gives, on one core and on several.
+    #[test]
+    fn agrees_with_plain_counting_on_random_tables() {
+        for (seed, rows) in [(1, 60), (2, 400), (3, 30_000)] {
+            let mut next = mulberry32(seed);
+            let sizes = [3usize, 7, 40, 4, 12, 2];
+            let cells: Vec<Vec<usize>> = (0..rows)
+                .map(|_| {
+                    let mut row: Vec<usize> = sizes.iter().map(|&n| (next() * n as f64) as usize).collect();
+                    // Column 3 follows from column 2, with a few exceptions; column 5 from columns 0 and 1.
+                    if next() < 0.95 {
+                        row[3] = row[2] % 4;
+                    }
+                    row[5] = (row[0] + row[1]) % 2;
+                    row
+                })
+                .collect();
+            let data = Table::from_json_rows(
+                cells
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .enumerate()
+                            .map(|(i, v)| (format!("c{i}"), serde_json::json!(format!("v{v}"))))
+                            .collect()
+                    })
+                    .collect(),
+            );
+            let found = mine(
+                &data,
+                &MineOptions {
+                    max_lhs_size: Some(2),
+                    min_confidence: Some(0.85),
+                    ..Default::default()
+                },
+            );
+            let confidence = |lhs: &[usize], rhs: usize| {
+                let mut groups: HashMap<Vec<usize>, HashMap<usize, usize>> = HashMap::new();
+                for r in &cells {
+                    *groups
+                        .entry(lhs.iter().map(|&i| r[i]).collect())
+                        .or_default()
+                        .entry(r[rhs])
+                        .or_default() += 1;
+                }
+                let kept: usize = groups.values().map(|g| *g.values().max().unwrap()).sum();
+                1.0 - (rows - kept) as f64 / rows as f64
+            };
+            let index = |n: &String| n[1..].parse::<usize>().unwrap();
+            for fd in &found.fds {
+                let lhs: Vec<usize> = fd.lhs.iter().map(index).collect();
+                assert_eq!(fd.confidence, confidence(&lhs, index(&fd.rhs)), "{:?}", fd.lhs);
+            }
+            for a in 0..6 {
+                for b in (0..6).filter(|b| *b != a) {
+                    let reported = found
+                        .fds
+                        .iter()
+                        .any(|f| f.lhs == [format!("c{a}")] && f.rhs == format!("c{b}"));
+                    assert_eq!(reported, confidence(&[a], b) >= 0.85, "c{a} -> c{b}");
+                }
+            }
+            assert!(found
+                .fds
+                .iter()
+                .any(|f| f.lhs == ["c0", "c1"] && f.rhs == "c5" && f.confidence == 1.0));
+        }
     }
 
     #[test]

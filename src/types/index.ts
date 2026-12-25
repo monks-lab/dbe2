@@ -268,8 +268,18 @@ export interface DataCleaning {
     issues: Array<{ kind: string; column: string; message: string; cells: number }>;
     ignoredDependencies: Array<{ determinant: string[]; dependent: string; real: boolean; reason: string }>;
   }>;
-  /** How the AI review went; null when it was off or had nothing to decide. */
-  review?: { provider: string; model: string | null; connected: boolean; tables: number; asked: number; error: string | null } | null;
+  /** How the cleaning agent's work went; null when it was off or had nothing to decide. */
+  review?: {
+    provider: string;
+    model: string | null;
+    connected: boolean;
+    tables: number;
+    asked: number;
+    /** Questions the decision model rated. */
+    rated?: number;
+    log?: Array<{ table: string; steps: Array<{ tool: string; text: string; ok: boolean }> }>;
+    error: string | null;
+  } | null;
   /** Repairs the user undid for this run. */
   keptOriginals?: string[] | null;
 }

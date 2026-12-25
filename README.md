@@ -40,12 +40,12 @@ Drop in one or many files: CSV, Excel workbooks and templates (`.xlsx`, `.xlsm`,
 
 | | |
 |---|---|
-| **Built for messy data** | Typos, spelling variants, mixed number and date formats, placeholders, gaps and repeated rows are repaired before the schema is designed, so one bad cell no longer hides a rule. Rules settle what the data proves; a language model can settle the rest; you can undo any repair. See [Messy data](#messy-data). |
-| **Private by default** | The analysis runs on your machine and the two small bundled models ship inside the installer. The AI review looks for a model server on your own machine. Only if you choose Claude in Settings are samples of your tables sent to the Claude API. |
+| **Built for messy data** | Typos, spelling variants, mixed number and date formats, placeholders, gaps and repeated rows are repaired before the schema is designed, so one bad cell no longer hides a rule. A language model decides on each repair, the engine checks it, and you can undo it. See [Messy data](#messy-data). |
+| **Private by default** | The analysis runs on your machine, and so do the AI models you download. Only if you choose Claude, or enter the address of a remote model server, are samples of your tables sent there. |
 | **Verified results** | Only dependencies that hold on every row of the cleaned data, with enough evidence that they are no coincidence, shape the schema, and every decomposition is checked on your data before the report shows it. |
 | **Scales to wide, multi-file data** | Files are analysed in parallel within a memory budget. Nine related tables with 431,991 rows and 891 columns (335 MB) take about a minute on a four-core laptop; a table of 999,999 rows or 999 columns takes under half a minute. See [Scalability](#scalability). |
 | **Visible, editable pipelines** | Type a goal in plain words or click operations on a React Flow canvas; preview the plan, change it and undo it. |
-| **AI naming on or off** | New tables are named by a small on-device model, or, with the switch off, from their key columns, instantly. |
+| **AI models you choose** | Download a language model and a decision model from Hugging Face in Settings. They run on your processor or your graphics card. See [AI models](#ai-models). |
 | **One Rust engine** | Parsing, mining, normalization and every output come from one Rust crate: native in the desktop app, WebAssembly in the browser and the command line. |
 | **Portable outputs** | Mermaid and Graphviz diagrams, `.sql`, `.csv`, `.md`, `.pdf` and workflow `.json` files. |
 
@@ -150,29 +150,52 @@ The Output page lists everything the checks found under *Input checks*.
 ## Messy data
 
 Normalization follows rules such as "a customer has one city". In real files a single typo breaks such a rule on one
-row, and the entity behind it disappears from the ER diagram. Cleaning therefore works in three layers:
+row, and the entity behind it disappears from the ER diagram. In the desktop app three parts work together:
 
-1. **Rules** repair what the data itself proves: stray spaces, placeholders such as `N/A`, mixed number and date
-   formats, spelling variants, typos (also inside ids), gaps and conflicting values that contradict a rule nearly every
-   other row follows, and repeated rows. Several tables under each other in one file are read one by one.
-2. **A language model** (desktop app) answers closed questions the rules cannot settle: do these two values mean the
-   same thing (`NYC`, `New York`), and is this dependency a real rule or a coincidence of a small sample? The engine
-   only accepts answers about values and dependencies it asked about, and coincidences are kept out of the ER diagram.
-3. **You** see every repair in *Data cleaning* on the result page, with its reason. Tick the wrong ones to restore the
-   original values and run again. Suspicious values nobody could settle (outliers, wrong types) are listed, not changed.
+1. **Algorithms** find what looks wrong: stray spaces, placeholders such as `N/A`, mixed number and date formats, spelling
+   variants, typos, gaps and values that contradict a rule nearly every other row follows. They also find the column rules
+   themselves. Several tables under each other in one file are read one by one.
+2. **A decision model** (optional) rates every open question: is this repair right, is this column rule real or a
+   coincidence of a small sample? A repair that it and the algorithms support is made even if a downloaded language model
+   rejects it.
+3. **A language model** does the cleaning. It looks at columns and rows with tools, approves or rejects each suggested
+   repair, and proposes its own. The engine checks every step: a value must exist, digits must stay the same, and a
+   repair must not contradict the rest of the table.
 
-On six public messy datasets, the result is compared with an ER diagram drawn by hand: with the AI review three match exactly, and the
-differences in the others are explained in [examples/erd-eval](examples/erd-eval/README.md).
+What to expect, measured on six messy public files with the decision model on a GTX 1050 Ti (4 GB):
 
-Choose the model under *Settings → Data Ingestion & Cleaning*:
+| Language model | Time per file | ER diagram compared with the algorithms alone |
+| --- | --- | --- |
+| Qwen3.5 2B | 15 to 57 seconds | The same on all six |
+| Qwen3.5 4B | 1 to 6 minutes | Better on one (`hospital`, from 0.76 to 0.96), the same on five |
 
-| AI review | Needs | What leaves the app |
+The 4B repaired two garbled values that no rule could settle, which was enough to reveal the right tables. Column rules are
+judged by the algorithms and the decision model, because models of this size get them wrong; Claude judges them itself.
+See [examples/erd-eval](examples/erd-eval/README.md).
+
+You see every repair in *Data cleaning* on the result page, with its reason. Tick the wrong ones to restore the original
+values and run again.
+
+**Without a language model nothing is repaired**, and the cleaning parts of the app are grayed out. That includes the
+Android app and the browser version.
+
+## AI models
+
+No model ships with the app. Get them under *Settings → AI Models & GPU*, or from the tour on the first launch.
+
+| Language model | Needs | What leaves the app |
 |---|---|---|
-| **Local model** (default) | [Ollama](https://ollama.com), LM Studio or another server with the OpenAI chat API. Without one, the rules clean alone. | Nothing leaves your machine, unless you enter another machine's address. |
+| **From Hugging Face** (default) | One click for a suggested model, or search for any GGUF model. 1.1 to 2.7 GB for the suggested ones. | Nothing |
+| **Model server** | [Ollama](https://ollama.com), LM Studio or another server with the OpenAI chat API | Nothing leaves your machine, unless you enter another machine's address |
 | **Claude** | `ant auth login   # or set ANTHROPIC_API_KEY`, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart | Column names, example values and suspicious values of each table go to the Claude API, billed to your account. The default model, Claude Opus 5.6, needs 30-day data retention. If it declines a request, the API retries with another Claude model. |
-| **Off** | | Nothing |
 
-A review that fails never stops a run. The Android app, the browser build and the command line clean with the rules only.
+A **Hugging Face token** is optional. It raises the download limits and opens models that need permission. It is kept in
+your system's credential store.
+
+If the computer has a **dedicated graphics card**, the same page offers to run the models on it, with CUDA (NVIDIA) or
+Vulkan (NVIDIA, AMD and Intel). On a GTX 1050 Ti with 4 GB, Qwen3.5 2B read a table at about 860 tokens per second
+with CUDA and 360 with Vulkan, against about 70 on the four-core processor beside it. Vulkan is a 31 MB download, CUDA
+781 MB. The search for column rules stays on the processor, where it was faster.
 
 ## Workspaces
 
@@ -195,8 +218,8 @@ Exact keywords are matched first; a small sentence-embedding model (all-MiniLM-L
 
 Normalization creates tables that your files did not have. The toolbar switch decides how they are named, for every workspace:
 
-- **AI names** (default): a small on-device language model (SmolLM2) suggests a name from the column names only, never from cell values. Names are marked *suggested*.
-- **Key names**: names are built from the table's key columns (`region_code` → *Region*, `order_id, line_no` → *Order Line*) and marked *from key*. No model runs, so large runs finish much sooner.
+- **Language model** (default): the model chosen in Settings suggests names from the column names only, never from cell values. They are marked *suggested*. Without a model, key names are used.
+- **From the key columns**: `region_code` → *Region*, `order_id, line_no` → *Order Line*. Marked *from key*.
 
 Either way you can rename a table on the Output page; DBE<sub>2</sub> remembers your name for those columns on later runs.
 

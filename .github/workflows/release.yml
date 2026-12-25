@@ -36,7 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Fail the build if the relation-naming model cannot be fetched and verified (see scripts/prepare-nl-assets.mjs).
+  # Fail the build if the sentence-embedding model cannot be fetched and verified (see scripts/prepare-nl-assets.mjs).
   NF_REQUIRE_NAMING_MODEL: "1"
 
 jobs:
