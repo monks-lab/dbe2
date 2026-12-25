@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Texts such as "no data" or "not recorded" are no longer copied into empty cells as if they were values.
+
 ## [12.0.0] - 2026-12-26
 
 AI models are no longer packed into the app: you choose and download them. A language model now does the cleaning, checked
