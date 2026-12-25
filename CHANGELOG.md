@@ -40,6 +40,7 @@ by the algorithms.
 
 - The ER diagram page said "No entities to display" after a run without 3NF. It now shows the tables the run made.
 - Tables are no longer called `relation_1` when no model suggests a name; they are named from their key columns.
+- Progress after the cleaning step was lost, so a long analysis looked stuck.
 - An AI review that could not run was easy to miss. The reason is now shown where the cleaning result would be.
 
 ## [11.0.1] - 2026-12-24

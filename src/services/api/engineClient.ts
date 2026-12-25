@@ -65,9 +65,13 @@ function runNative(
   const runId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let cancelled = false;
   let rejectRun: ((e: Error) => void) | null = null;
-  const channel = new Channel<ProcessingState>();
-  channel.onmessage = p => {
-    if (!cancelled) onProgress(p);
+  // One channel per command: it closes when its command ends, so a shared one would lose all later progress.
+  const progressChannel = () => {
+    const channel = new Channel<ProcessingState>();
+    channel.onmessage = p => {
+      if (!cancelled) onProgress(p);
+    };
+    return channel;
   };
   const promise = new Promise<ProcessingResult>((resolve, reject) => {
     rejectRun = reject;
@@ -125,7 +129,7 @@ function runNative(
             uploads,
             operations,
             options: engineOptions(options, { notes, skipped }),
-            onProgress: channel,
+            onProgress: progressChannel(),
           });
           if (r) Object.assign(review, { reviewDecisions: r.decisions, reviewStatus: r.status });
         } catch (e) {
@@ -138,7 +142,7 @@ function runNative(
         uploads,
         operations,
         options: { ...engineOptions(options, { notes, skipped }), ...review },
-        onProgress: channel,
+        onProgress: progressChannel(),
       });
       if (cancelled) throw new Error('Processing was cancelled.');
       const effectiveNamer: NamerFn | null | undefined =
@@ -158,7 +162,7 @@ function runNative(
             }
           : null);
       const { answers, error } = await askNamer(effectiveNamer, run.naming, onProgress);
-      return invoke<ProcessingResult>('engine_finish', { session: run.session, answers, namerError: error, onProgress: channel });
+      return invoke<ProcessingResult>('engine_finish', { session: run.session, answers, namerError: error, onProgress: progressChannel() });
     })().then(resolve, e => reject(asError(e)));
   });
   return {

@@ -29,6 +29,8 @@ let uploadNames: string[] = [];
 /** What the backend's cleaning agent decides; an error stands for a crash. */
 let review: (() => unknown) | null = null;
 let prepared: Record<string, unknown> = {};
+/** The progress channel each command of a run was given. */
+const channels: unknown[] = [];
 /** Whether the backend has a language model. */
 let ai: { available: boolean; model?: string; reason?: string } = { available: true, model: 'test-model' };
 
@@ -43,6 +45,7 @@ beforeAll(() => {
   };
   mockIPC((cmd, payload) => {
     const p = (payload ?? {}) as Record<string, unknown>;
+    if (/^engine_(review|prepare|finish)$/.test(cmd)) channels.push(p.onProgress);
     if (cmd === 'engine_call') {
       calls.push(String(p.method));
       return backend(String(p.method), (p.args as unknown[]) ?? []);
@@ -90,6 +93,7 @@ afterEach(() => {
   cleanup();
   calls.length = 0;
   uploads.length = 0;
+  channels.length = 0;
   review = null;
   ai = { available: true, model: 'test-model' };
   window.history.pushState({}, '', '/');
@@ -197,6 +201,9 @@ describe('the app reaches the engine only through the backend', () => {
     // The cleaning agent worked first; its decisions reach the analysis and its outcome reaches the page.
     expect(prepared).toMatchObject({ reviewDecisions: {}, reviewStatus: status });
     expect(await screen.findByText(/Cleaned by test-model/)).toBeTruthy();
+    // Tauri closes a channel when its command ends, so each command needs its own.
+    expect(channels).toHaveLength(3);
+    expect(new Set(channels).size).toBe(3);
     const open = async (name: RegExp) => {
       await act(async () => {
         fireEvent.click(await screen.findByRole('button', { name }));
