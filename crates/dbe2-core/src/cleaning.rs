@@ -556,7 +556,6 @@ impl<'a> Cleaner<'a> {
             "-", "--", "---", "–", "—", "?", "??", "???", "#n/a", "#ref!", "#value!", "#div/0!", "#name?", "<na>",
             "n.a.", "(blank)", "(null)",
         ];
-        const TYPED: [&str; 7] = ["na", "none", "unknown", "missing", "tbd", "not available", "nil"];
         let all = &values.counts;
         let total: usize = all.values().sum();
         let typed = all
@@ -567,10 +566,10 @@ impl<'a> Cleaner<'a> {
         let is_typed = typed * 10 >= total * 7;
         let hits: HashMap<String, String> = all
             .keys()
-            .filter(|v| v.len() <= 13 && !v.as_bytes()[0].is_ascii_digit())
+            .filter(|v| v.len() <= 14 && !v.as_bytes()[0].is_ascii_digit())
             .filter(|v| {
                 let l = v.to_lowercase();
-                ALWAYS.contains(&l.as_str()) || (is_typed && TYPED.contains(&l.as_str()))
+                ALWAYS.contains(&l.as_str()) || (is_typed && NO_VALUE.contains(&l.as_str()))
             })
             .map(|v| (v.clone(), String::new()))
             .collect();
@@ -1286,6 +1285,10 @@ fn check_determinant(evidence: &Evidence, x: usize) -> (Vec<Fix>, Vec<NearRule>)
         let mut gaps = 0usize;
         let mut gap_example = None;
         for (lo, hi, top, n, nonblank) in broken {
+            // "no data" on the other rows is not a value to copy.
+            if says_nothing(&e.values[a][top as usize]) {
+                continue;
+            }
             // More sources say this than any other value.
             let plurality = agreed && n * 3 >= nonblank && {
                 let mut others: HashMap<u32, usize> = HashMap::new();
@@ -1689,6 +1692,30 @@ pub fn clean(t: &mut Table, table: &str, decisions: &Decisions, keep: &HashSet<S
     (cl.report, open)
 }
 
+/// Words that stand for a missing value. In a column of texts they may be real ("None"), so there they are not emptied
+/// without being asked.
+const NO_VALUE: [&str; 15] = [
+    "na",
+    "n/a",
+    "none",
+    "null",
+    "nil",
+    "unknown",
+    "missing",
+    "tbd",
+    "not available",
+    "not recorded",
+    "not applicable",
+    "not specified",
+    "not known",
+    "no data",
+    "no value",
+];
+
+fn says_nothing(v: &str) -> bool {
+    NO_VALUE.contains(&v.trim().to_lowercase().as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1883,6 +1910,30 @@ mod tests {
         let mut t = table(&["drink", "size"], &[&["tea", "S"], &["tea", "S"], &["milk", "L"]]);
         let r = run(&mut t);
         assert_eq!((t.len(), r.issues[0].kind), (3, "duplicate"));
+    }
+
+    #[test]
+    fn a_text_for_no_value_is_not_copied_into_gaps() {
+        let run_with = |name: &str| {
+            let rows: Vec<[String; 3]> = (0..60)
+                .map(|i| {
+                    let c = i % 6;
+                    let city = match (c, i) {
+                        (_, 7) => String::new(),
+                        (1, _) => name.to_string(),
+                        _ => format!("Town {}", ["A", "B", "C", "D", "E", "F"][c]),
+                    };
+                    [format!("{i}"), format!("C{c}"), city]
+                })
+                .collect();
+            let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(String::as_str).collect()).collect();
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            let mut t = table(&["order_id", "customer_id", "city"], &rows);
+            run(&mut t).repairs.iter().filter(|r| r.kind == "gap").count()
+        };
+        assert_eq!(run_with("Springfield"), 1);
+        assert_eq!(run_with("no data"), 0);
+        assert_eq!(run_with("Not Recorded"), 0);
     }
 
     #[test]
