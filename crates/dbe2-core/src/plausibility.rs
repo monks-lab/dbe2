@@ -32,6 +32,9 @@ const WIDE: usize = 10;
 /// Bits of evidence (cases that could have contradicted the rule, times how unlikely agreement by chance is).
 const IDENTIFIER_BITS: f64 = 6.0;
 const OTHER_BITS: f64 = 30.0;
+/// Values that must occur more than once before a column that is not an identifier, and that is incomplete or hardly
+/// repeats, is believed.
+const MIN_REPEATED: usize = 10;
 /// Coincidences listed in the report.
 const MAX_LISTED: usize = 12;
 
@@ -316,6 +319,79 @@ impl Facts<'_> {
     fn beside(&self, x: usize, a: usize, belongs: &HashSet<usize>) -> bool {
         (x.min(a) + 1..x.max(a)).all(|c| belongs.contains(&c) || self.distinct[c] < 2)
     }
+}
+
+/// Single columns that the miner leaves out as determinants because some of their cells are empty or their values hardly
+/// repeat, though they name something: a postcode that 11 of 10,000 rows lack still decides its city. Returns the rules
+/// `x -> a` that hold wherever `x` is filled in, with enough evidence, and are missing from `fds`.
+pub fn overlooked(t: &Table, fds: &[Fd], key: &[String]) -> Vec<Fd> {
+    if t.len() < MIN_ROWS || key.is_empty() {
+        return Vec::new();
+    }
+    let mut f = Facts::new(t, fds, key);
+    let columns = f.names.len();
+    let mut found = Vec::new();
+    for x in (0..columns).filter(|&x| !key.contains(&f.names[x])) {
+        let filled: Vec<usize> = (0..f.rows).filter(|&r| f.e.codes[x][r] != 0).collect();
+        let values = f.e.values[x].len() - 1;
+        let blank = f.rows - filled.len();
+        let hardly_repeats = values * 10 > filled.len() * 9;
+        // A column that is mostly empty describes a few rows, not a thing they have in common.
+        if f.quantity[x]
+            || values < 2
+            || values == filled.len()
+            || blank * 2 > f.rows
+            || (blank == 0 && !hardly_repeats)
+        {
+            continue;
+        }
+        for a in (0..columns).filter(|&a| a != x && !key.contains(&f.names[a])) {
+            if f.distinct[a] < 2 || f.single[x].contains(&a) {
+                continue;
+            }
+            // Without a value of `x`, the value of `a` needs a place of its own. That is for exceptions.
+            let stray = (0..f.rows)
+                .filter(|&r| f.e.codes[x][r] == 0 && f.e.codes[a][r] != 0)
+                .count();
+            if stray * 20 > f.rows {
+                continue;
+            }
+            let mut first: Vec<Option<u32>> = vec![None; values + 1];
+            let holds = filled.iter().all(|&r| {
+                let v = f.e.codes[a][r];
+                *first[f.e.codes[x][r] as usize].get_or_insert(v) == v
+            });
+            if !holds {
+                continue;
+            }
+            // Only rows with both values count as evidence, once per entity.
+            let level = f.level(&[x], a);
+            let mut seen = HashSet::new();
+            let mut per_value: HashMap<u32, usize> = HashMap::new();
+            for &r in filled.iter().filter(|&&r| f.e.codes[a][r] != 0) {
+                if level.map_or(true, |d| seen.insert(f.e.codes[d][r])) {
+                    *per_value.entry(f.e.codes[x][r]).or_default() += 1;
+                }
+            }
+            let cases: usize = per_value.values().map(|n| n - 1).sum();
+            let repeated = per_value.values().filter(|n| **n > 1).count();
+            let sure = known(&f.names[x], &f.names[a])
+                || (cases as f64 * f.surprise(level, a) >= f.needed(x, a)
+                    && (id_like(&f.names[x]) || repeated >= MIN_REPEATED));
+            if sure {
+                let coverage = filled.len() as f64 / f.rows as f64;
+                found.push(Fd::new(
+                    vec![f.names[x].clone()],
+                    f.names[a].clone(),
+                    1.0,
+                    coverage,
+                    0.0,
+                    values as f64,
+                ));
+            }
+        }
+    }
+    found
 }
 
 enum Judgement {

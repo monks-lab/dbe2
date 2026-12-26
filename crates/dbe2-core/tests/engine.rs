@@ -1025,3 +1025,107 @@ fn messy_orders_give_the_schema_of_the_clean_ones() {
     // Without repairs a few bad cells hide the products and cities.
     assert_ne!(attr_sets(&run(demo("messy-orders.csv"), false)["relations"]), wanted);
 }
+
+/// 300 orders of three lines each, shipped to 40 postcodes in 8 states. Two orders have no postcode.
+fn shipped_lines(extra: &str) -> String {
+    let mut text = String::from("line_id,order_id,postal_code,city,state,amount\n");
+    for i in 0..900 {
+        let order = i / 3;
+        let zip = order % 40;
+        let (code, city, state) = match order {
+            7 | 90 => (String::new(), "Burlington".into(), "Vermont".into()),
+            _ => (
+                format!("{}", 10_000 + zip * 37),
+                format!("Town {zip}"),
+                format!("State {}", zip % 8),
+            ),
+        };
+        text += &format!("{i},ORD-{order},{code},{city},{state},{}.5\n", i * 7 % 613);
+    }
+    text + extra
+}
+
+fn relation<'a>(result: &'a Value, with: &[&str]) -> &'a Value {
+    let relations = result["relations"].as_array().unwrap();
+    let mut want: Vec<&str> = with.to_vec();
+    want.sort_unstable();
+    let found = relations.iter().find(|r| {
+        let mut have: Vec<&str> = r["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        have.sort_unstable();
+        have == want
+    });
+    found.unwrap_or_else(|| panic!("no table {with:?} in {relations:#?}"))
+}
+
+#[test]
+fn a_few_missing_postcodes_do_not_hide_the_table_of_postcodes() {
+    let r = process(
+        vec![file("orders.csv", &shipped_lines(""))],
+        ops(),
+        json!({"namingMode": "rules"}),
+    );
+    assert_eq!(r["success"], json!(true), "{}", r["error"]);
+    let places = relation(&r, &["postal_code", "city", "state"]);
+    assert_eq!(places["primaryKey"], json!(["postal_code"]));
+    // No postcode is not a postcode: 40 rows, and the two orders keep their city elsewhere.
+    assert_eq!(places["metadata"]["rowCount"], json!(40.0));
+    let orders = relation(&r, &["order_id", "postal_code"]);
+    assert_eq!(orders["foreignKeys"][0]["references"], places["name"]);
+    let exceptions = relation(&r, &["order_id", "city", "state"]);
+    assert_eq!(exceptions["metadata"]["rowCount"], json!(2.0));
+    assert_eq!(exceptions["foreignKeys"][0]["references"], orders["name"]);
+    assert_eq!(r["losslessCheck"]["isLossless"], json!(true), "{}", r["losslessCheck"]);
+}
+
+#[test]
+fn files_refer_to_a_key_that_repeats_in_the_other_file() {
+    let mut returns = String::from("order_id,reason\n");
+    for i in (0..300).step_by(7) {
+        returns += &format!("ORD-{i},reason {}\n", i % 5);
+    }
+    let files = vec![file("lines.csv", &shipped_lines("")), file("returns.csv", &returns)];
+    let r = process(files, ops(), json!({"namingMode": "rules"}));
+    assert_eq!(r["success"], json!(true), "{}", r["error"]);
+    let orders = relation(&r, &["order_id", "postal_code"]);
+    let link = &relation(&r, &["order_id", "reason"])["foreignKeys"];
+    assert_eq!(link.as_array().unwrap().len(), 1, "{link}");
+    assert_eq!(link[0]["references"], orders["name"]);
+}
+
+/// 700 articles in 645 journals: the title hardly repeats, a third of the articles have none, and the abbreviation is
+/// often missing.
+#[test]
+fn a_rule_that_is_never_contradicted_fills_gaps_and_makes_a_table() {
+    let articles = |contradicted: bool| {
+        let mut text = String::from("article_id,article,journal,abbreviation\n");
+        for i in 0..700 {
+            let journal = if i < 645 { i } else { i - 645 };
+            let abbreviation = match i {
+                // Five gaps that another article fills, and many that none does.
+                645..=649 => String::new(),
+                650 if contradicted => "Other".into(),
+                _ if journal > 60 && journal % 2 == 0 => String::new(),
+                _ => format!("Jrn {journal}"),
+            };
+            text += &format!("A{i},Article {i},Journal of {journal},{abbreviation}\n");
+        }
+        (700..1000).for_each(|i| text += &format!("A{i},Article {i},,\n"));
+        text
+    };
+    let run = |text: &str| process(vec![file("articles.csv", text)], ops(), json!({"namingMode": "rules"}));
+    let r = run(&articles(false));
+    let journals = relation(&r, &["journal", "abbreviation"]);
+    assert_eq!(journals["primaryKey"], json!(["journal"]));
+    assert_eq!(journals["metadata"]["rowCount"], json!(645.0));
+    assert_eq!(r["losslessCheck"]["isLossless"], json!(true), "{}", r["losslessCheck"]);
+    assert_eq!(r["dataCleaning"]["tables"][0]["cellsChanged"], json!(5));
+    let r = run(&articles(true));
+    let changed = r["dataCleaning"]["tables"][0]["cellsChanged"].as_u64();
+    assert_eq!(changed.unwrap_or(0), 0);
+    assert_eq!(r["relations"].as_array().unwrap().len(), 1);
+}

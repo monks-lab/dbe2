@@ -2171,6 +2171,14 @@ fn finish_multi(
                 headers: t.analysis.attributes.clone(),
                 rows: &t.analysis.rows,
                 primary_key: t.pk.clone(),
+                split_keys: match t.analysis.relations_3nf.is_empty() {
+                    true => &t.analysis.relations_2nf,
+                    false => &t.analysis.relations_3nf,
+                }
+                .iter()
+                .filter(|r| r.primary_key.len() == 1)
+                .map(|r| r.primary_key[0].clone())
+                .collect(),
             })
             .collect();
         let fk_cont = options

@@ -34,11 +34,12 @@ To let a downloaded model clean the files first (desktop only), point `DBE2_AI` 
 cargo run --release -p dbe2 --example agent_eval -- <folder> <answers folder> '{"aiGpu":"cuda"}'
 ```
 
-## Results (12.0.0)
+## Results (after 12.0.0)
 
 F1 counts columns placed in the right table. "Before" is the engine without the schema rules of version 11. The two
 Qwen3.5 columns are one run each of the cleaning agent, together with the decision model vLLM D3 Lite, on CUDA. The Claude
-column was measured with version 11's review and not repeated.
+column was measured with version 11's review and not repeated. With the 4B model, only `superstore` and `rayyan` were
+measured again after 12.0.0.
 
 | Dataset | Before | Algorithms only | Qwen3.5 2B | Qwen3.5 4B | Claude | What still differs |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,8 +47,8 @@ column was measured with version 11's review and not repeated.
 | beers | 0.85 | 1.00 | 1.00 | 1.00 | 1.00 | |
 | flights | 0.67 | 0.75 | 0.75 | 0.75 | 0.75 | Actual departure and arrival times stay with each report |
 | movies_1 | 0.55 | 1.00 | 1.00 | 1.00 | 1.00 | |
-| superstore | 0.29 | 0.86 | 0.86 | 0.86 | 0.86 | See below |
-| rayyan | 0.78 | 0.80 | 0.80 | 0.80 | 0.80 | No `Journal` table |
+| superstore | 0.29 | 0.87 | 0.87 | 0.85 | 0.86 | See below |
+| rayyan | 0.78 | 0.92 | 0.92 | 0.92 | 0.80 | The ISSN is not in `Journal` |
 
 "Before" for the last three was measured after the first round of improvements.
 
@@ -55,7 +56,8 @@ The remaining differences are not repaired on purpose:
 
 - **flights**: the websites agree on scheduled times but not on actual ones. The most common actual departure time is
   the true one for only 36 of 100 flights, so choosing it would invent data.
-- **superstore**: 32 product ids name two different products, so the name cannot belong to the id. Eleven orders have
-  no postcode, so city and state stay with the order. The engine also found a rule the drawing lacks: the discount
-  depends on state and sub-category, without exception in 9,994 rows.
-- **rayyan**: journals have several ISSNs (print and online), and more than half of the abbreviations are missing.
+- **superstore**: 32 product ids name two different products, so the name cannot belong to the id. Six orders (11 rows)
+  have no postcode; their city and state are kept in a small table of exceptions. The engine also found a rule the
+  drawing lacks: the discount depends on state and sub-category, without exception in 9,994 rows. The 4B model left a
+  contradicting city for one postcode, so the city stayed with the order.
+- **rayyan**: 14 journals have several ISSNs (print and online), so the ISSN stays with the article.

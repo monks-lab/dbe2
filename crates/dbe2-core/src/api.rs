@@ -578,6 +578,7 @@ pub fn call(method: &str, args: Value) -> Result<Value, String> {
                     headers: x.headers.clone(),
                     rows: &x.rows,
                     primary_key: x.primary_key.clone(),
+                    split_keys: vec![],
                 })
                 .collect();
             to(relations::detect_foreign_keys(

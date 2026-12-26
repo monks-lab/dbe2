@@ -556,7 +556,6 @@ impl<'a> Cleaner<'a> {
             "-", "--", "---", "–", "—", "?", "??", "???", "#n/a", "#ref!", "#value!", "#div/0!", "#name?", "<na>",
             "n.a.", "(blank)", "(null)",
         ];
-        const TYPED: [&str; 7] = ["na", "none", "unknown", "missing", "tbd", "not available", "nil"];
         let all = &values.counts;
         let total: usize = all.values().sum();
         let typed = all
@@ -567,10 +566,10 @@ impl<'a> Cleaner<'a> {
         let is_typed = typed * 10 >= total * 7;
         let hits: HashMap<String, String> = all
             .keys()
-            .filter(|v| v.len() <= 13 && !v.as_bytes()[0].is_ascii_digit())
+            .filter(|v| v.len() <= 14 && !v.as_bytes()[0].is_ascii_digit())
             .filter(|v| {
                 let l = v.to_lowercase();
-                ALWAYS.contains(&l.as_str()) || (is_typed && TYPED.contains(&l.as_str()))
+                ALWAYS.contains(&l.as_str()) || (is_typed && NO_VALUE.contains(&l.as_str()))
             })
             .map(|v| (v.clone(), String::new()))
             .collect();
@@ -1286,6 +1285,10 @@ fn check_determinant(evidence: &Evidence, x: usize) -> (Vec<Fix>, Vec<NearRule>)
         let mut gaps = 0usize;
         let mut gap_example = None;
         for (lo, hi, top, n, nonblank) in broken {
+            // "no data" on the other rows is not a value to copy.
+            if says_nothing(&e.values[a][top as usize]) {
+                continue;
+            }
             // More sources say this than any other value.
             let plurality = agreed && n * 3 >= nonblank && {
                 let mut others: HashMap<u32, usize> = HashMap::new();
@@ -1532,6 +1535,97 @@ impl Cleaner<'_> {
     }
 
     /// The model's own replacements. They need no approval: they are its decisions.
+    /// Fill the empty cells of a column that is often empty, or whose determinant hardly repeats, from a rule that is
+    /// confirmed again and again and never contradicted: a journal's title decides its abbreviation, which half of the
+    /// articles lack. `dependencies` leaves such columns alone.
+    fn settled_gaps(&mut self, t: &mut Table) {
+        const MIN_CONFIRMED: usize = 10;
+        const MIN_BITS: f64 = 30.0;
+        let e = encode(t);
+        let names = t.columns_raw().to_vec();
+        let texts = |c: usize| {
+            let sample = || e.values[c][1..].iter().take(200);
+            !opaque(&names[c])
+                && !measure_like(&names[c])
+                && !(sample().all(|s| plain_number(s) || read_date(s).is_some() || read_time(s).is_some())
+                    && !code_shaped(&e.values[c]))
+        };
+        let usable: Vec<bool> = (0..names.len()).map(texts).collect();
+        let cols: Vec<usize> = (0..names.len()).collect();
+        // Per cell: the value and the column that decides it, or that two columns disagree.
+        type Found = Vec<(usize, usize, u32)>;
+        let found: Vec<Found> = crate::par_map(&cols, |&x| {
+            let distinct = e.values[x].len() - 1;
+            if distinct < 3 || !(usable[x] || id_like(&names[x])) {
+                return vec![];
+            }
+            let g = group(&e.codes[x], distinct);
+            let mut out = vec![];
+            for a in (0..names.len()).filter(|&a| a != x && usable[a]) {
+                let codes = &e.codes[a];
+                let (mut confirmed, mut gaps) = (0usize, vec![]);
+                let holds = g.ranges.iter().all(|&(lo, hi)| {
+                    let rows = &g.order[lo..hi];
+                    let mut filled = rows.iter().map(|&r| codes[r as usize]).filter(|v| *v != 0);
+                    let Some(value) = filled.next() else { return true };
+                    let mut others = 0;
+                    if !filled.all(|v| {
+                        others += 1;
+                        v == value
+                    }) {
+                        return false;
+                    }
+                    confirmed += usize::from(others > 0);
+                    let empty = rows.iter().filter(|&&r| codes[r as usize] == 0);
+                    gaps.extend(empty.map(|&r| (r as usize, a, value)));
+                    true
+                });
+                // The rule has to be confirmed at least as often as it is used.
+                if !holds || gaps.is_empty() || confirmed < MIN_CONFIRMED.max(gaps.len()) {
+                    continue;
+                }
+                let mut count = vec![0usize; e.values[a].len()];
+                codes.iter().for_each(|&v| count[v as usize] += 1);
+                let n = count[1..].iter().sum::<usize>() as f64;
+                let agree: f64 = count[1..].iter().map(|&c| (c as f64 / n).powi(2)).sum();
+                if confirmed as f64 * -agree.log2() >= MIN_BITS {
+                    out.extend(gaps);
+                }
+            }
+            out
+        });
+        let mut cells: std::collections::BTreeMap<(usize, usize), (u32, usize, bool)> = Default::default();
+        for (x, list) in found.into_iter().enumerate() {
+            for (row, col, value) in list {
+                let cell = cells.entry((col, row)).or_insert((value, x, true));
+                cell.2 &= cell.0 == value;
+            }
+        }
+        for ((col, row), (value, x, agreed)) in cells {
+            let to = &e.values[col][value as usize];
+            let id = self.id("gap", &names[col], "", to);
+            if !agreed || says_nothing(to) || self.refused(&id) {
+                continue;
+            }
+            t.rows[row][col] = Cell::str(to.clone());
+            self.report.cells_changed += 1;
+            if let Some(r) = self.report.repairs.iter_mut().find(|r| r.id == id) {
+                r.cells += 1;
+                continue;
+            }
+            self.report.repairs.push(Repair {
+                id,
+                kind: "gap",
+                column: names[col].clone(),
+                from: String::new(),
+                to: to.clone(),
+                cells: 1,
+                source: "rule",
+                reason: format!("Other rows with the same {} have this value", names[x]),
+            });
+        }
+    }
+
     fn merges(&mut self, t: &mut Table, decisions: &Decisions) {
         let approved = self.approved.take();
         for m in &decisions.merges {
@@ -1646,7 +1740,13 @@ pub fn clean(t: &mut Table, table: &str, decisions: &Decisions, keep: &HashSet<S
     }
     cl.misplaced(t);
     cl.merges(t, decisions);
-    let near_rules = cl.dependencies(t, decisions);
+    let mut near_rules = cl.dependencies(t, decisions);
+    let before = cl.report.cells_changed;
+    cl.settled_gaps(t);
+    if cl.report.cells_changed > before {
+        // The filled cells can complete the evidence for other rules.
+        near_rules = cl.dependencies(t, decisions);
+    }
     cl.duplicates(t);
     let looks = lookalikes(t);
     for n in &near_rules {
@@ -1687,6 +1787,30 @@ pub fn clean(t: &mut Table, table: &str, decisions: &Decisions, keep: &HashSet<S
         lookalikes: looks,
     };
     (cl.report, open)
+}
+
+/// Words that stand for a missing value. In a column of texts they may be real ("None"), so there they are not emptied
+/// without being asked.
+const NO_VALUE: [&str; 15] = [
+    "na",
+    "n/a",
+    "none",
+    "null",
+    "nil",
+    "unknown",
+    "missing",
+    "tbd",
+    "not available",
+    "not recorded",
+    "not applicable",
+    "not specified",
+    "not known",
+    "no data",
+    "no value",
+];
+
+fn says_nothing(v: &str) -> bool {
+    NO_VALUE.contains(&v.trim().to_lowercase().as_str())
 }
 
 #[cfg(test)]
@@ -1883,6 +2007,30 @@ mod tests {
         let mut t = table(&["drink", "size"], &[&["tea", "S"], &["tea", "S"], &["milk", "L"]]);
         let r = run(&mut t);
         assert_eq!((t.len(), r.issues[0].kind), (3, "duplicate"));
+    }
+
+    #[test]
+    fn a_text_for_no_value_is_not_copied_into_gaps() {
+        let run_with = |name: &str| {
+            let rows: Vec<[String; 3]> = (0..60)
+                .map(|i| {
+                    let c = i % 6;
+                    let city = match (c, i) {
+                        (_, 7) => String::new(),
+                        (1, _) => name.to_string(),
+                        _ => format!("Town {}", ["A", "B", "C", "D", "E", "F"][c]),
+                    };
+                    [format!("{i}"), format!("C{c}"), city]
+                })
+                .collect();
+            let rows: Vec<Vec<&str>> = rows.iter().map(|r| r.iter().map(String::as_str).collect()).collect();
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            let mut t = table(&["order_id", "customer_id", "city"], &rows);
+            run(&mut t).repairs.iter().filter(|r| r.kind == "gap").count()
+        };
+        assert_eq!(run_with("Springfield"), 1);
+        assert_eq!(run_with("no data"), 0);
+        assert_eq!(run_with("Not Recorded"), 0);
     }
 
     #[test]

@@ -11,6 +11,9 @@ pub struct DetectorTable<'a> {
     pub headers: Vec<String>,
     pub rows: &'a Table,
     pub primary_key: Vec<String>,
+    /// Columns that are the whole key of a table this one was split into (`order_id` in a list of order lines): other
+    /// files can refer to them although their values repeat here.
+    pub split_keys: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,6 +34,8 @@ struct ColumnInfo {
     non_null: usize,
     total: usize,
     unique: bool,
+    /// Key of a table this one was split into.
+    split_key: bool,
     class: ValueClass,
     int_min: f64,
     int_max: f64,
@@ -126,7 +131,8 @@ fn profile(t: &DetectorTable, column: &str, keep_if_pk: bool) -> ColumnInfo {
         } else {
             tokens.clone()
         };
-    let keep = unique || keep_if_pk;
+    let split_key = !unique && t.split_keys.iter().any(|k| k == column);
+    let keep = unique || split_key || keep_if_pk;
     ColumnInfo {
         table: t.table_name.clone(),
         column: column.to_string(),
@@ -135,6 +141,7 @@ fn profile(t: &DetectorTable, column: &str, keep_if_pk: bool) -> ColumnInfo {
         non_null,
         total: t.rows.len(),
         unique,
+        split_key,
         class,
         int_min: min,
         int_max: max,
@@ -227,7 +234,7 @@ pub fn detect_foreign_keys(tables: &[DetectorTable], min_containment: f64, min_s
                 continue;
             }
             for tgt in tcols {
-                if !tgt.unique || !compatible(src, tgt) || src.distinct_count > tgt.distinct_count {
+                if !(tgt.unique || tgt.split_key) || !compatible(src, tgt) || src.distinct_count > tgt.distinct_count {
                     continue;
                 }
                 if src.class == ValueClass::Integer
@@ -237,6 +244,10 @@ pub fn detect_foreign_keys(tables: &[DetectorTable], min_containment: f64, min_s
                     continue;
                 }
                 let name_score = name_evidence(src, tgt);
+                // Two files that both repeat an identifier have a table for it each.
+                if tgt.split_key && (src.split_key || name_score < 0.5) {
+                    continue;
+                }
                 if tgt.dense && name_score < 0.5 {
                     continue;
                 }
