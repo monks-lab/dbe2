@@ -267,6 +267,91 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// `source_type` of the tables made by `set_aside`.
+pub const WITHOUT_KEY: &str = "3NF_WithoutKey";
+
+/// The one-column keys of split tables that some rows lack.
+fn incomplete_keys(relations: &[Relation], data: &Table, options: &Options) -> Vec<String> {
+    if !options.repair_anomalies.unwrap_or(true) || !options.complete_determinants_only.unwrap_or(true) {
+        return vec![];
+    }
+    let keys = relations
+        .iter()
+        .filter(|r| r.primary_key.len() == 1 && r.attributes.len() > 1);
+    crate::types::dedup(keys.map(|r| r.primary_key[0].clone()))
+        .into_iter()
+        .filter(|k| {
+            let c = data.col(k);
+            (0..data.len()).any(|r| data.get_idx(r, c).is_missing())
+        })
+        .collect()
+}
+
+/// A table keyed by a postcode has no row for "no postcode". Where rows without the key do have other values (the city of
+/// an order without a postcode), those go to a table of exceptions, keyed like the table that refers to the postcode.
+fn set_aside(set: &mut Vec<Relation>, data: &Table, table_key: &[String], incomplete: &[String]) {
+    let mut exceptions = Vec::new();
+    for i in 0..set.len() {
+        let [x] = &set[i].primary_key[..] else { continue };
+        if !incomplete.contains(x) || set[i].attributes.len() < 2 {
+            continue;
+        }
+        let x = x.clone();
+        let missing = |t: &Table, r: usize, c: &str| t.get_idx(r, t.col(c)).is_missing();
+        let without: Vec<usize> = (0..data.len()).filter(|&r| missing(data, r, &x)).collect();
+        let without = data.select_rows(&without);
+        let gone = nf::extract_relation_data(&without, &set[i].attributes).len();
+        if set[i].rows.is_empty() {
+            set[i].released_rows = set[i].released_rows.map(|n| n.saturating_sub(gone));
+        } else {
+            let kept: Vec<usize> = (0..set[i].rows.len())
+                .filter(|&r| !missing(&set[i].rows, r, &x))
+                .collect();
+            set[i].rows = set[i].rows.select_rows(&kept);
+        }
+        set[i].metadata.row_count = set[i].row_count() as f64;
+        let rest: Vec<String> = set[i].attributes.iter().filter(|c| **c != x).cloned().collect();
+        let telling: Vec<usize> = (0..without.len())
+            .filter(|&r| rest.iter().any(|c| !missing(&without, r, c)))
+            .collect();
+        if telling.is_empty() {
+            continue;
+        }
+        let telling = without.select_rows(&telling);
+        let project = |key: &[String]| {
+            let columns = crate::types::dedup(key.iter().chain(&rest).cloned());
+            (nf::extract_relation_data(&telling, &columns), columns)
+        };
+        // The key of the table that refers to `x`, if it decides the values here too. The table's own key always does.
+        let holder = set.iter().find(|r| {
+            r.attributes.contains(&x) && !r.primary_key.contains(&x) && !r.primary_key.is_empty() && {
+                let rows = project(&r.primary_key).0;
+                let complete = (0..rows.len()).all(|n| r.primary_key.iter().all(|k| !missing(&rows, n, k)));
+                complete && nf::extract_relation_data(&rows, &r.primary_key).len() == rows.len()
+            }
+        });
+        let key = holder.map_or(table_key, |r| &r.primary_key).to_vec();
+        let parent = holder.or_else(|| set.iter().find(|r| r.primary_key == key));
+        let (rows, columns) = project(&key);
+        let mut foreign_keys: Vec<ForeignKey> = parent
+            .iter()
+            .map(|p| ForeignKey {
+                attributes: key.clone(),
+                references: p.name.clone(),
+                referenced_key: key.clone(),
+                cardinality: Some("1:1".into()),
+            })
+            .collect();
+        foreign_keys.extend(set[i].foreign_keys.iter().cloned());
+        let mut r = nf::make_relation(new_relation_id(), columns, key, rows, WITHOUT_KEY);
+        r.foreign_keys = foreign_keys;
+        r.display_name = Some(format!("No {x}"));
+        r.name_source = Some("rule".into());
+        exceptions.push(if set[i].rows.is_empty() { r.shadow() } else { r });
+    }
+    set.extend(exceptions);
+}
+
 pub fn analyze_rows(
     rows: Table,
     ops: &[String],
@@ -531,6 +616,11 @@ pub fn analyze_rows(
         kr.primary_key = Some(choice.primary_key.clone());
         kr.key_choice = Some(choice.clone());
         // The rules see every dependency, also the ones the model rejected. The keys found above stay reported.
+        if options.repair_anomalies.unwrap_or(true) && options.complete_determinants_only.unwrap_or(true) {
+            let more = crate::plausibility::overlooked(data, &a.used_fds, &choice.primary_key);
+            a.functional_dependencies.extend(more.iter().cloned());
+            a.used_fds.extend(more);
+        }
         let mut ignored = if options.repair_anomalies.unwrap_or(true) {
             crate::plausibility::keep_meaningful(data, &mut a.used_fds, &choice.primary_key, decisions)
         } else {
@@ -731,7 +821,16 @@ pub fn analyze_rows(
             .filter(|&v| v > 0.0)
             .map(|v| v as usize)
             .unwrap_or(2_000_000);
-        let inst = verify_lossless_on_data(&data, &attrs, max_join);
+        // Rows without the key of a split table have their values set aside (see `set_aside`).
+        let incomplete = incomplete_keys(&final_rel, &data, options);
+        let inst = if incomplete.is_empty() {
+            verify_lossless_on_data(&data, &attrs, max_join)
+        } else {
+            let complete: Vec<usize> = (0..data.len())
+                .filter(|&r| incomplete.iter().all(|k| !data.get_idx(r, data.col(k)).is_missing()))
+                .collect();
+            verify_lossless_on_data(&data.select_rows(&complete), &attrs, max_join)
+        };
         a.lossless_check = json!({
             "isLossless": chase && inst.lossless != Some(false),
             "chaseLossless": chase,
@@ -774,6 +873,23 @@ pub fn analyze_rows(
             obj.insert("preservationRateText".into(), json!(rate_text));
         }
         a.dependency_preservation = dp_val;
+    }
+
+    let incomplete = incomplete_keys(&final_rel, &data, options);
+    if !incomplete.is_empty() {
+        let key = a.key_choice.as_ref().map(|k| k.primary_key.clone()).unwrap_or_default();
+        for set in [
+            &mut a.relations_2nf,
+            &mut a.relations_3nf,
+            &mut a.relations_bcnf,
+            &mut a.relations_4nf,
+        ] {
+            set_aside(set, &data, &key, &incomplete);
+        }
+        a.notes.push(format!(
+            "{table_name}: some rows have no {}. The table for it leaves them out; what they say about it is kept in a table of its own.",
+            incomplete.join(", ")
+        ));
     }
 
     attributes = data.keys();

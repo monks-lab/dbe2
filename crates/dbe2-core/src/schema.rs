@@ -131,6 +131,7 @@ pub fn build_schema(tables: Vec<TableSchemaInput>, cross: &[CrossLink]) -> Built
         let tgt_cols = link.tgt_cols();
         let label = |t: &str, c: &[String]| format!("{t}.{}", c.join("+"));
         let holding_src: Vec<usize> = range_of(&link.source_table)
+            .filter(|&i| all[i].source() != crate::analysis::WITHOUT_KEY)
             .filter(|&i| src_cols.iter().all(|c| all[i].attributes.contains(c)))
             .collect();
         if holding_src.is_empty() {
@@ -153,6 +154,7 @@ pub fn build_schema(tables: Vec<TableSchemaInput>, cross: &[CrossLink]) -> Built
         });
         let src = hs[0];
         let holding_tgt: Vec<usize> = range_of(&link.target_table)
+            .filter(|&i| all[i].source() != crate::analysis::WITHOUT_KEY)
             .filter(|&i| tgt_cols.iter().all(|c| all[i].attributes.contains(c)))
             .collect();
         if holding_tgt.is_empty() {

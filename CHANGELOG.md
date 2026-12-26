@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A column with a few empty cells can be the key of a table: a handful of orders without a postcode no longer hides the
+  table of postcodes. What those rows say about the place goes to a small table of its own, so nothing is lost.
+- A column whose values hardly repeat (journal titles) is judged by the evidence for its rules instead of being skipped.
+- Empty cells are filled, in columns that are often empty too, when a rule is confirmed many times and never contradicted.
+- With several files or sheets, a column can refer to a key that repeats in the other file: returns now link to orders.
 - Texts such as "no data" or "not recorded" are no longer copied into empty cells as if they were values.
 
 ## [12.0.0] - 2026-12-26
